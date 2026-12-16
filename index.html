@@ -652,7 +652,13 @@ function buildQR() {
   qr.addData(joinUrl);
   qr.make();
 }
+let connLog = [];
+function logConn(m) { connLog.push(m); if (connLog.length > 4) connLog.shift(); console.log('[goo host]', m); }
 function onConn(conn) {
+  logConn('incoming ' + conn.peer.slice(0, 6) + '…');
+  conn.on('open', () => logConn('open ' + conn.peer.slice(0, 6)));
+  const watch = () => { const pc = conn.peerConnection; if (!pc) return setTimeout(watch, 200); pc.addEventListener('iceconnectionstatechange', () => logConn(conn.peer.slice(0, 6) + ' link ' + pc.iceConnectionState)); };
+  watch();
   conn.on('data', (d) => { try { handleMsg(conn, d); } catch (e) { console.warn(e); } });
   conn.on('close', () => { for (const p of players.values()) if (p.conn === conn) { p.connected = false; p.lostAt = now; } });
   conn.on('error', () => {});
@@ -1048,6 +1054,7 @@ function drawLobby() {
   box(bx, ry, bw, rh, 22, ready ? '#30A46C' : '#3A4363');
   txt('START', bx + bw / 2, ry + 78, 44, '#fff', { align: 'center', stroke: 5 });
   txt(ready ? 'or press Space' : 'waiting for players', bx + bw / 2, ry + 112, 18, '#fff', { align: 'center', weight: 500 });
+  if (connLog.length) txt('connections: ' + connLog.join('  |  '), W / 2, 1040, 14, '#5B6680', { align: 'center', weight: 500 });
   txt('Double-click: fullscreen  ·  M: mute  ·  K: add a keyboard test player (WASD + Enter)', W / 2, 1062, 15, '#5B6680', { align: 'center', weight: 500 });
 }
 function wrapText(s, x, y, maxW, lh, size, color) {

@@ -201,7 +201,7 @@ function connect() {
 }
 function openConn() {
   if (conn) { try { conn.removeAllListeners(); conn.close(); } catch (e) {} }
-  const c = peer.connect(GOO.PEER_PREFIX + room, { serialization: 'json', reliable: true });
+  const c = peer.connect(GOO.PEER_PREFIX + room, { reliable: true });
   conn = c;
   clearTimeout(openTimer);
   openTimer = setTimeout(() => { if (conn === c && !c.open) { try { c.close(); } catch (e) {} scheduleRetry(500); } }, 9000);
@@ -209,7 +209,9 @@ function openConn() {
     const pc = c.peerConnection;
     if (!pc) { setTimeout(watchIce, 200); return; }
     diag('Step 3/3: big screen found, opening a direct link… (' + pc.iceConnectionState + ')');
-    pc.addEventListener('iceconnectionstatechange', () => diag('Step 3/3: direct link: ' + pc.iceConnectionState));
+    const upd = () => diag('Step 3/3: link ' + pc.iceConnectionState + ' · signal ' + pc.signalingState + ' · gather ' + pc.iceGatheringState);
+    ['iceconnectionstatechange', 'signalingstatechange', 'icegatheringstatechange'].forEach((ev) => pc.addEventListener(ev, upd));
+    upd();
   };
   watchIce();
   c.on('open', () => {
