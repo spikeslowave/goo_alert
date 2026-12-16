@@ -109,7 +109,7 @@ html, body { margin: 0; height: 100%; background: #0B1020; color: #fff; font-fam
   </div>
 </div>
 <div id="flash"></div>
-<div id="status" class="hidden"><div id="statusText"></div><button id="retry" class="big hidden">Try again</button></div>
+<div id="status" class="hidden"><div id="statusText"></div><div id="diag" class="small"></div><button id="retry" class="big hidden">Try again</button></div>
 
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script src="common.js"></script>
@@ -122,6 +122,11 @@ let pid = localStorage.getItem('goo-pid');
 if (!pid) { pid = (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36)); localStorage.setItem('goo-pid', pid); }
 let myName = localStorage.getItem('goo-name') || '';
 let colorPref = localStorage.getItem('goo-color'); colorPref = colorPref == null ? null : +colorPref;
+function diag(msg) {
+  const el = $('diag');
+  if (el) el.textContent = msg;
+  console.log('[goo]', msg);
+}
 let peer = null, conn = null, state = null, retryTimer = null, openTimer = null, wakeLock = null, fatal = false;
 
 $('roomIn').value = room;
@@ -175,8 +180,9 @@ function connect() {
   showStatus(state ? 'Reconnecting…' : 'Connecting to room ' + room + '…', false);
   if (!window.Peer) { showStatus('Could not load the connection library. Check your internet.', true); return; }
   if (!peer || peer.destroyed) {
-    peer = new Peer({ debug: 1 });
-    peer.on('open', openConn);
+    diag('Step 1/3: reaching the connection server…');
+    peer = new Peer({ debug: 2 });
+    peer.on('open', (id) => { diag('Step 2/3: server OK, looking for the big screen…'); openConn(); });
     peer.on('disconnected', () => { if (!peer.destroyed) setTimeout(() => { if (!peer.destroyed && peer.disconnected) peer.reconnect(); }, 1000); });
     peer.on('error', (e) => {
       if (e.type === 'peer-unavailable') {
@@ -199,6 +205,13 @@ function openConn() {
   conn = c;
   clearTimeout(openTimer);
   openTimer = setTimeout(() => { if (conn === c && !c.open) { try { c.close(); } catch (e) {} scheduleRetry(500); } }, 9000);
+  const watchIce = () => {
+    const pc = c.peerConnection;
+    if (!pc) { setTimeout(watchIce, 200); return; }
+    diag('Step 3/3: big screen found, opening a direct link… (' + pc.iceConnectionState + ')');
+    pc.addEventListener('iceconnectionstatechange', () => diag('Step 3/3: direct link: ' + pc.iceConnectionState));
+  };
+  watchIce();
   c.on('open', () => {
     clearTimeout(openTimer);
     hideStatus();
