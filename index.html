@@ -13,7 +13,7 @@ canvas { display: block; position: absolute; left: 0; top: 0; }
 </head>
 <body>
 <canvas id="c"></canvas>
-<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
 <script src="common.js"></script>
 <script>
@@ -608,60 +608,74 @@ function burst(x, y, color, n, speed, grav = 500) {
 function float(text, x, y, color) { G.floaters.push({ text, x, y, color, life: 1.3 }); }
 
 // ======================================================================
-// Networking (PeerJS: phones connect straight to this page)
+// Networking: phones and this page exchange small messages through a public
+// MQTT relay over secure WebSockets (no WebRTC, no server of our own).
 // ======================================================================
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const makeCode = () => Array.from({ length: 4 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('');
 let roomCode = sessionStorage.getItem('goo-room') || makeCode();
-let peer = null, netStatus = 'connecting', netError = '', idRetries = 0, qr = null, joinUrl = '';
+let client = null, brokerIdx = 0, netStatus = 'connecting', netError = '', qr = null, joinUrl = '';
+const shims = new Map(); // pid -> connection stand-in
+let connLog = [];
+function logConn(m) { connLog.push(m); if (connLog.length > 3) connLog.shift(); console.log('[goo host]', m); }
+const topicBase = () => GOO.TOPIC + roomCode;
 
-function startPeer() {
-  if (typeof Peer === 'undefined') { netStatus = 'error'; netError = 'Could not load PeerJS (no internet?)'; return; }
+function startNet(i = 0) {
+  if (typeof mqtt === 'undefined') { netStatus = 'error'; netError = 'Could not load the relay library (no internet?)'; return; }
   netStatus = 'connecting';
-  peer = new Peer(GOO.PEER_PREFIX + roomCode, { debug: 1 });
-  peer.on('open', () => {
-    netStatus = 'ok'; idRetries = 0;
-    sessionStorage.setItem('goo-room', roomCode);
-    buildQR();
+  netError = 'trying relay ' + (i + 1) + ' of ' + GOO.BROKERS.length;
+  const b = GOO.BROKERS[i];
+  let ok = false, done = false;
+  const c = mqtt.connect(b.url, { clientId: 'goohost-' + roomCode + '-' + Math.random().toString(36).slice(2, 8),
+    username: b.username, password: b.password, clean: true, connectTimeout: 7000, reconnectPeriod: 0, keepalive: 30 });
+  const fail = () => {
+    if (ok || done) return;
+    done = true;
+    try { c.end(true); } catch (e) {}
+    if (i + 1 < GOO.BROKERS.length) startNet(i + 1);
+    else { netStatus = 'error'; netError = 'No relay reachable. Check the internet connection.'; setTimeout(() => startNet(0), 5000); }
+  };
+  const timer = setTimeout(fail, 8000);
+  c.on('connect', () => {
+    clearTimeout(timer);
+    if (!ok) { ok = true; client = c; brokerIdx = i; c.options.reconnectPeriod = 2000; }
+    c.subscribe(topicBase() + '/h', { qos: 0 }, (err) => {
+      if (err) { netStatus = 'error'; netError = 'Relay refused the room'; return; }
+      netStatus = 'ok'; netError = '';
+      sessionStorage.setItem('goo-room', roomCode);
+      buildQR();
+      logConn('relay ' + (i + 1) + ' ready');
+    });
   });
-  peer.on('connection', onConn);
-  peer.on('disconnected', () => {
-    if (peer.destroyed) return;
-    netStatus = 'reconnecting';
-    setTimeout(() => { if (!peer.destroyed && peer.disconnected) peer.reconnect(); }, 2000);
-  });
-  peer.on('error', (err) => {
-    if (err.type === 'unavailable-id') {
-      peer.destroy();
-      if (++idRetries > 4) { roomCode = makeCode(); idRetries = 0; }
-      setTimeout(startPeer, 2500);
-      return;
-    }
-    if (err.type === 'peer-unavailable') return;
-    netError = err.type;
-    if (['network', 'server-error', 'socket-error', 'socket-closed', 'disconnected'].includes(err.type)) {
-      netStatus = 'reconnecting';
-      setTimeout(() => { if (peer && !peer.destroyed && peer.disconnected) peer.reconnect(); }, 3000);
-    } else netStatus = 'error';
+  c.on('error', (e) => { if (!ok) { clearTimeout(timer); fail(); } else netError = String(e && e.message || e); });
+  c.on('close', () => { if (ok) netStatus = 'reconnecting'; });
+  c.on('message', (topic, payload) => {
+    let d;
+    try { d = JSON.parse(payload.toString()); } catch (e) { return; }
+    try { onNetMsg(d); } catch (e) { console.warn(e); }
   });
 }
 function buildQR() {
-  joinUrl = new URL('play.html?room=' + roomCode, location.href).href;
+  joinUrl = new URL('play.html?room=' + roomCode + (brokerIdx ? '&b=' + brokerIdx : ''), location.href).href;
   if (typeof qrcode === 'undefined') { qr = null; return; }
   qr = qrcode(0, 'M');
   qr.addData(joinUrl);
   qr.make();
 }
-let connLog = [];
-function logConn(m) { connLog.push(m); if (connLog.length > 4) connLog.shift(); console.log('[goo host]', m); }
-function onConn(conn) {
-  logConn('incoming ' + conn.peer.slice(0, 6) + '…');
-  conn.on('open', () => logConn('open ' + conn.peer.slice(0, 6)));
-  const watch = () => { const pc = conn.peerConnection; if (!pc) return setTimeout(watch, 200); pc.addEventListener('iceconnectionstatechange', () => logConn(conn.peer.slice(0, 6) + ' link ' + pc.iceConnectionState)); };
-  watch();
-  conn.on('data', (d) => { try { handleMsg(conn, d); } catch (e) { console.warn(e); } });
-  conn.on('close', () => { for (const p of players.values()) if (p.conn === conn) { p.connected = false; p.lostAt = now; } });
-  conn.on('error', () => {});
+function onNetMsg(d) {
+  if (!d || typeof d !== 'object') return;
+  const pid = String(d.pid || '').slice(0, 40);
+  if (!pid) return;
+  let shim = shims.get(pid);
+  if (!shim) {
+    shim = { pid, lastSeen: now, send: (m) => { if (client && client.connected) client.publish(topicBase() + '/p/' + pid, JSON.stringify(m), { qos: 0 }); }, close: () => {} };
+    shims.set(pid, shim);
+    logConn('phone ' + pid.slice(0, 4) + ' says hi');
+  }
+  shim.lastSeen = now;
+  const p = players.get(pid);
+  if (p && p.conn === shim && !p.connected) { p.connected = true; p.lastSent = ''; }
+  handleMsg(shim, d);
 }
 function cleanName(s) {
   return String(s || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 12) || 'Player';
@@ -677,7 +691,7 @@ function handleMsg(conn, d) {
       p.conn = conn; p.connected = true;
       if (d.name) p.name = cleanName(d.name);
     } else {
-      if (players.size >= GOO.MAX_PLAYERS) { conn.send({ t: 'full' }); setTimeout(() => conn.close(), 500); return; }
+      if (players.size >= GOO.MAX_PLAYERS) { conn.send({ t: 'full' }); return; }
       p = newPlayer(pid, cleanName(d.name), firstFreeColor(d.color));
       p.conn = conn;
       players.set(pid, p);
@@ -738,7 +752,8 @@ function netTick() {
   if (now - lastNet < 0.12) return;
   lastNet = now;
   for (const [pid, p] of players) {
-    if (!p.connected && !p.kb && G.mode === 'lobby' && now - p.lostAt > 60) { players.delete(pid); continue; }
+    if (p.conn && p.connected && now - p.conn.lastSeen > 6) { p.connected = false; p.lostAt = now; p.inx = 0; p.iny = 0; }
+    if (!p.connected && !p.kb && G.mode === 'lobby' && now - p.lostAt > 60) { players.delete(pid); shims.delete(pid); continue; }
     sendState(p, false);
   }
 }
@@ -1137,7 +1152,7 @@ function frame() {
   render();
   requestAnimationFrame(frame);
 }
-startPeer();
+startNet(0);
 requestAnimationFrame(frame);
 </script>
 </body>

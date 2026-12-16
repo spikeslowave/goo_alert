@@ -2,7 +2,14 @@
 'use strict';
 
 const GOO = {
-  PEER_PREFIX: 'gooalert-v1-',
+  TOPIC: 'gooalert/v1/',
+  // Public MQTT relays (WebSocket over TLS), tried in this order by the big screen.
+  BROKERS: [
+    { url: 'wss://broker.hivemq.com:8884/mqtt' },
+    { url: 'wss://broker.emqx.io:8084/mqtt' },
+    { url: 'wss://public.cloud.shiftr.io', username: 'public', password: 'public' },
+    { url: 'wss://test.mosquitto.org:8081/mqtt' }
+  ],
   MAX_PLAYERS: 12,
   COLORS: ['#E5484D', '#3E63DD', '#30A46C', '#F76B9A', '#F76B15', '#FFD23F',
            '#8E4EC6', '#29C4E6', '#B6E35A', '#A0703F', '#F1F1F4', '#5B6170'],

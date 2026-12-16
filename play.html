@@ -111,7 +111,7 @@ html, body { margin: 0; height: 100%; background: #0B1020; color: #fff; font-fam
 <div id="flash"></div>
 <div id="status" class="hidden"><div id="statusText"></div><div id="diag" class="small"></div><button id="retry" class="big hidden">Try again</button></div>
 
-<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script src="common.js"></script>
 <script>
 'use strict';
@@ -127,7 +127,7 @@ function diag(msg) {
   if (el) el.textContent = msg;
   console.log('[goo]', msg);
 }
-let peer = null, conn = null, state = null, retryTimer = null, openTimer = null, wakeLock = null, fatal = false;
+let state = null, wakeLock = null, fatal = false;
 
 $('roomIn').value = room;
 $('nameIn').value = myName;
@@ -170,63 +170,62 @@ $('joinBtn').addEventListener('click', () => {
   connect();
 });
 
-// ---------- networking ----------
-function scheduleRetry(ms) {
-  if (retryTimer || fatal) return;
-  retryTimer = setTimeout(() => { retryTimer = null; connect(); }, ms || 2000);
-}
+// ---------- networking (MQTT relay) ----------
+let brokerIdx = Math.max(0, Math.min(GOO.BROKERS.length - 1, parseInt(params.get('b') || localStorage.getItem('goo-broker') || '0', 10) || 0));
+let client = null, lastHostMsg = 0, helloTimer = null, joined = false, everConnected = false;
+const topicBase = () => GOO.TOPIC + room;
+function sendHello() { send({ t: 'hello', name: myName, color: colorPref }); }
 function connect() {
   if (fatal) return;
+  if (!window.mqtt) { showStatus('Could not load the connection library. Check your internet.', true); return; }
+  joined = true;
+  localStorage.setItem('goo-broker', brokerIdx);
   showStatus(state ? 'Reconnecting…' : 'Connecting to room ' + room + '…', false);
-  if (!window.Peer) { showStatus('Could not load the connection library. Check your internet.', true); return; }
-  if (!peer || peer.destroyed) {
-    diag('Step 1/3: reaching the connection server…');
-    peer = new Peer({ debug: 2 });
-    peer.on('open', (id) => { diag('Step 2/3: server OK, looking for the big screen…'); openConn(); });
-    peer.on('disconnected', () => { if (!peer.destroyed) setTimeout(() => { if (!peer.destroyed && peer.disconnected) peer.reconnect(); }, 1000); });
-    peer.on('error', (e) => {
-      if (e.type === 'peer-unavailable') {
-        showStatus(state ? 'Lost the big screen. Retrying…' : 'Room ' + room + ' not found. Check the code on the big screen.', !state);
-        if (state) scheduleRetry(2500);
-      } else {
-        showStatus('Connection problem (' + e.type + '). Retrying…', true);
-        if (['network', 'server-error', 'socket-error', 'socket-closed', 'disconnected', 'browser-incompatible'].includes(e.type)) {
-          try { peer.destroy(); } catch (x) {}
-          scheduleRetry(3000);
-        }
-      }
-    });
-  } else if (peer.open) openConn();
-  else if (peer.disconnected) peer.reconnect();
-}
-function openConn() {
-  if (conn) { try { conn.removeAllListeners(); conn.close(); } catch (e) {} }
-  const c = peer.connect(GOO.PEER_PREFIX + room, { reliable: true });
-  conn = c;
-  clearTimeout(openTimer);
-  openTimer = setTimeout(() => { if (conn === c && !c.open) { try { c.close(); } catch (e) {} scheduleRetry(500); } }, 9000);
-  const watchIce = () => {
-    const pc = c.peerConnection;
-    if (!pc) { setTimeout(watchIce, 200); return; }
-    diag('Step 3/3: big screen found, opening a direct link… (' + pc.iceConnectionState + ')');
-    const upd = () => diag('Step 3/3: link ' + pc.iceConnectionState + ' · signal ' + pc.signalingState + ' · gather ' + pc.iceGatheringState);
-    ['iceconnectionstatechange', 'signalingstatechange', 'icegatheringstatechange'].forEach((ev) => pc.addEventListener(ev, upd));
-    upd();
-  };
-  watchIce();
-  c.on('open', () => {
-    clearTimeout(openTimer);
-    hideStatus();
-    c.send({ t: 'hello', pid, name: myName, color: colorPref });
-    $('join').classList.add('hidden');
-    $('game').classList.remove('hidden');
-    keepAwake();
+  diag('Step 1/2: reaching the relay…');
+  if (client) { try { client.end(true); } catch (e) {} }
+  const b = GOO.BROKERS[brokerIdx];
+  const c = mqtt.connect(b.url, { clientId: 'goo-' + pid.slice(0, 8) + '-' + Math.random().toString(36).slice(2, 7),
+    username: b.username, password: b.password, clean: true, connectTimeout: 8000, reconnectPeriod: 2000, keepalive: 30 });
+  client = c;
+  const failTimer = setTimeout(() => { if (!c.connected && !everConnected) showStatus('Could not reach the relay. Check that the phone has internet.', true); }, 12000);
+  c.on('connect', () => {
+    clearTimeout(failTimer);
+    everConnected = true;
+    diag('Step 2/2: relay OK, looking for the big screen…');
+    c.subscribe(topicBase() + '/p/' + pid, { qos: 0 }, () => { sendHello(); });
   });
-  c.on('data', onData);
-  c.on('close', () => { if (conn !== c) return; showStatus('Reconnecting…', false); scheduleRetry(1500); });
+  c.on('message', (topic, payload) => {
+    let d;
+    try { d = JSON.parse(payload.toString()); } catch (e) { return; }
+    const first = !lastHostMsg || performance.now() - lastHostMsg > 6000;
+    lastHostMsg = performance.now();
+    if (first) {
+      hideStatus();
+      $('join').classList.add('hidden');
+      $('game').classList.remove('hidden');
+      keepAwake();
+    }
+    onData(d);
+  });
+  c.on('close', () => { if (joined && !fatal) showStatus('Reconnecting…', false); });
   c.on('error', () => {});
+  clearInterval(helloTimer);
+  helloTimer = setInterval(() => {
+    if (!c.connected || fatal) return;
+    const quiet = performance.now() - lastHostMsg;
+    if (!lastHostMsg || quiet > 4000) {
+      sendHello();
+      if (lastHostMsg && quiet > 6000) showStatus('Lost the big screen. Retrying…', false);
+      else if (!lastHostMsg && everConnected) { const t = $('statusText'); if (t && quiet > 8000) t.textContent = 'Still looking for room ' + room + '. Is the big screen open?'; }
+    }
+  }, 2000);
 }
-function send(m) { if (conn && conn.open) { try { conn.send(m); } catch (e) {} } }
+function send(m) {
+  if (client && client.connected) {
+    m.pid = pid;
+    try { client.publish(topicBase() + '/h', JSON.stringify(m), { qos: 0 }); } catch (e) {}
+  }
+}
 
 // ---------- state from the big screen ----------
 const HEART = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21 C5 15 2 12 2 8 C2 5 4.5 3 7 3 C9 3 11 4.5 12 6 C13 4.5 15 3 17 3 C19.5 3 22 5 22 8 C22 12 19 15 12 21 Z" fill="F" stroke="#070A14" stroke-width="2.5"/></svg>';
@@ -342,7 +341,7 @@ async function keepAwake() {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && state) {
     keepAwake();
-    if (!conn || !conn.open) connect();
+    if (!client || !client.connected) connect();
   }
 });
 document.addEventListener('contextmenu', (e) => e.preventDefault());
