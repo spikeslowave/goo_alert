@@ -15,7 +15,7 @@ canvas { display: block; position: absolute; left: 0; top: 0; }
 <canvas id="c"></canvas>
 <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
-<script src="common.js?v=7"></script>
+<script src="common.js?v=9"></script>
 <script>
 'use strict';
 // ======================================================================
@@ -37,14 +37,16 @@ const CFG = {
   GOO_RANGE: 66,         // how close to a bad channel you must be (px from its line)
   LOOSE_TIME: 5,         // bad electrode: first loose (mild noise), then off (big artefacts)
   HV_WARN: 2.5, HV_LEN: 10,
-  PHOTIC_WARN: 2.5, PHOTIC_LEN: 5,
-  PHOTIC_STEPS: [3, 6, 10, 15, 20], // Hz, one after another during the stimulation
+  PHOTIC_WARN: 2.5,
+  PHOTIC_STEPS: [3, 6, 10, 15, 20], // Hz, one after another
+  PHOTIC_ON: 1.5, PHOTIC_OFF: 0.5,  // each frequency for 1.5 s, then a 0.5 s pause (5 x 2 s = 10 s)
   BOUNCE_DIST: 88, BOUNCE_TIME: 0.35, BOUNCE_COOLDOWN: 1.4,
   QUALITY_REGEN: 0.9,    // % per second
   DRAIN_LOOSE: 0.45, DRAIN_OFF: 1.0, // % per second per bad electrode
   MAX_BAD: 9
 };
 
+CFG.PHOTIC_LEN = CFG.PHOTIC_STEPS.length * (CFG.PHOTIC_ON + CFG.PHOTIC_OFF);
 const W = 1920, H = 1080, TAU = Math.PI * 2;
 const PANEL = { x: 24, y: 108, w: 1872, h: 880 };
 const PAPER = { x: PANEL.x + 240, y: PANEL.y + 6, w: PANEL.w - 246, h: PANEL.h - 12 };
@@ -162,7 +164,8 @@ const chanBad = (ci) => isBad(CH[ci].ia) || isBad(CH[ci].ib);
 const alivePlayers = () => [...players.values()].filter((p) => !p.ghost);
 const hvActive = () => G.hv.some((h) => now >= h.s && now <= h.e);
 const photicActive = () => G.photic.some((h) => now >= h.s && now <= h.e);
-const photicFreq = () => { const h = G.photic.find((x) => now >= x.s && now <= x.e); if (!h) return 0; const st = CFG.PHOTIC_STEPS; return st[Math.min(st.length - 1, Math.floor((now - h.s) / (CFG.PHOTIC_LEN / st.length)))]; };
+const photicStep = (T, h) => { const per = CFG.PHOTIC_ON + CFG.PHOTIC_OFF, k = Math.floor((T - h.s) / per), w = T - h.s - k * per; return (k >= 0 && k < CFG.PHOTIC_STEPS.length && w < CFG.PHOTIC_ON) ? { f: CFG.PHOTIC_STEPS[k], w } : null; };
+const photicFreq = () => { const h = G.photic.find((x) => now >= x.s && now <= x.e); const st = h && photicStep(now, h); return st ? st.f : 0; };
 const hvOnScreen = () => G.hv.some((h) => now >= h.s && now <= h.e + 0.6 + PAPER.w / CFG.SPEED);
 const seizureOn = () => !!G.sz && now < G.sz.end;
 
@@ -208,10 +211,11 @@ function artefact(kind, ei, T, n) {
 function photicVal(c, T) {
   let v = 0;
   for (const h of G.photic) {
-    if (T < h.s || T > h.e + 0.2) continue;
-    const st = CFG.PHOTIC_STEPS, step = Math.min(st.length - 1, Math.floor((T - h.s) / (CFG.PHOTIC_LEN / st.length)));
-    const env = clamp((T - h.s) / 0.25, 0, 1) * clamp((h.e + 0.2 - T) / 0.2, 0, 1);
-    v += c.photicAmp * env * Math.sin(TAU * st[step] * (T - h.s));
+    if (T < h.s || T > h.e) continue;
+    const st = photicStep(T, h);
+    if (!st) continue;
+    const env = clamp(st.w / 0.12, 0, 1) * clamp((CFG.PHOTIC_ON - st.w) / 0.12, 0, 1);
+    v += c.photicAmp * env * Math.sin(TAU * st.f * st.w);
   }
   return v;
 }
@@ -465,6 +469,10 @@ function updatePlayer(p, dt) {
   else if (p.y > bot) p.y = top + (p.y - bot);
 
   if (G.mode !== 'play' || p.ghost) return;
+  if (p.goo && p.moving && now > (p.nextDrip || 0)) {
+    p.nextDrip = now + 0.22;
+    G.particles.push({ x: p.x + p.facing * 28 + rand(-6, 6), y: p.y + 6, vx: 0, vy: 0, g: 0, life: 1.1, r: 3 + Math.random() * 2, color: GOO.GOO_BLUE });
+  }
   // pickups
   for (const k of G.pickups) {
     if (k.taken) continue;
@@ -1040,7 +1048,7 @@ function drawHUD() {
   if (G.mode === 'countdown') chip = ['GET READY', '#3E63DD', '#fff'];
   else if (G.mode === 'end') chip = G.result.win ? ['SAVED', '#30A46C', '#fff'] : ['LOST', '#E5484D', '#fff'];
   else if (seizureOn()) chip = ['SEIZURE!', '#E5484D', '#fff'];
-  else if (photicActive()) chip = ['PHOTIC ' + photicFreq() + ' Hz', '#FFE066', '#14161F'];
+  else if (photicActive()) chip = [photicFreq() ? 'PHOTIC ' + photicFreq() + ' Hz' : 'PHOTIC · pause', '#FFE066', '#14161F'];
   else if (now < G.photicWarnUntil) chip = ['PHOTIC INCOMING', '#FFE066', '#14161F'];
   else if (hvOnScreen()) chip = ['HYPERVENTILATION', '#FF9F1C', '#14161F'];
   else if (now < G.hvWarnUntil) chip = ['HV INCOMING', '#FF9F1C', '#14161F'];
@@ -1084,10 +1092,10 @@ function drawTraces() {
   // photic stimulus marks along the bottom edge
   ctx.strokeStyle = '#B8860B'; ctx.lineWidth = 2;
   for (const h of G.photic) {
-    const st = CFG.PHOTIC_STEPS, seg = CFG.PHOTIC_LEN / st.length;
+    const st = CFG.PHOTIC_STEPS, per = CFG.PHOTIC_ON + CFG.PHOTIC_OFF;
     for (let i = 0; i < st.length; i++) {
-      for (let k = 0; k < st[i] * seg; k++) {
-        const T = h.s + i * seg + k / st[i];
+      for (let k = 0; k < st[i] * CFG.PHOTIC_ON; k++) {
+        const T = h.s + i * per + k / st[i];
         if (T > now) break;
         const x = PAPER.r - (now - T) * CFG.SPEED;
         if (x < PAPER.x) continue;

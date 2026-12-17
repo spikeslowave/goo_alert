@@ -130,13 +130,7 @@ function drawCritter(ctx, x, y, size, o) {
     CRITTER.capDots.forEach(([cx, cy]) => { ctx.beginPath(); ctx.arc(cx, cy, 3.6, 0, Math.PI * 2); ctx.fill(); });
   }
   if (o.xmas && !o.cap) drawSantaHat(ctx);
-  if (o.goo && !o.ghost) {
-    ctx.fillStyle = GOO.GOO_BLUE;
-    ctx.lineWidth = 4;
-    ctx.fill(CRITTER.goo); ctx.stroke(CRITTER.goo);
-    ctx.fillStyle = 'rgba(255,255,255,.8)';
-    ctx.beginPath(); ctx.arc(101, 79, 3, 0, Math.PI * 2); ctx.fill();
-  }
+  if (o.goo && !o.ghost) drawPasteBrush(ctx, o.color, t);
   if (o.pin || o.ghost) {
     ctx.strokeStyle = '#8A5A2B';
     ctx.lineWidth = 5;
@@ -162,6 +156,38 @@ function drawCritter(ctx, x, y, size, o) {
   ctx.restore();
 }
 
+// Wide wallpaper-paste brush held down at the side, loaded with dripping goo
+const BRUSH = {
+  arm: new Path2D('M96 76 Q114 84 108 92'),
+  goo: new Path2D('M-21 6 C-15 2 15 2 21 6 L21 14 C18 14 17 24 13 24 C9 24 9 16 6 16 C4 16 4 30 1 30 C-3 30 -3 16 -6 16 C-9 16 -9 22 -14 22 C-18 22 -18 15 -21 14 Z'),
+  drop: new Path2D('M0 -6.5 C3.5 -1.5 3.5 3.5 0 3.5 C-3.5 3.5 -3.5 -1.5 0 -6.5 Z'),
+  drips: [[1, 36, 0], [13, 30, 0.55], [-14, 28, 1.0]]
+};
+function drawPasteBrush(ctx, color, t) {
+  ctx.save();
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.strokeStyle = GOO.INK; ctx.lineWidth = 12; ctx.stroke(BRUSH.arm);
+  ctx.strokeStyle = color; ctx.lineWidth = 6; ctx.stroke(BRUSH.arm);
+  ctx.translate(113, 100);
+  ctx.scale(1.2, 1.2);
+  ctx.strokeStyle = GOO.INK; ctx.lineWidth = 4;
+  ctx.fillStyle = '#C68B4E'; ctx.beginPath(); ctx.roundRect(-5, -34, 10, 22, 5); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#A0703F'; ctx.beginPath(); ctx.roundRect(-21, -14, 42, 12, 4); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#7A4E2D'; ctx.fillRect(-19, -2, 38, 14); ctx.strokeRect(-19, -2, 38, 14);
+  ctx.fillStyle = GOO.GOO_BLUE; ctx.fill(BRUSH.goo); ctx.stroke(BRUSH.goo);
+  ctx.fillStyle = 'rgba(255,255,255,.7)'; ctx.beginPath(); ctx.ellipse(-8, 8, 5, 2.2, 0, 0, Math.PI * 2); ctx.fill();
+  // falling drops
+  ctx.lineWidth = 2.5;
+  for (const [dx, dy, off] of BRUSH.drips) {
+    const p = ((t + off) / 1.5) % 1;
+    ctx.save();
+    ctx.globalAlpha *= p < 0.15 ? p / 0.15 : 1 - p;
+    ctx.translate(dx, dy + 18 * p);
+    ctx.fillStyle = GOO.GOO_BLUE; ctx.fill(BRUSH.drop); ctx.stroke(BRUSH.drop);
+    ctx.restore();
+  }
+  ctx.restore();
+}
 // Santa hat in the character's 120 x 132 box
 const HAT = {
   cone: new Path2D('M24 48 C26 22 50 8 74 10 C92 11 104 22 110 40 C102 32 92 28 84 30 C88 36 92 42 96 48 Z'),
