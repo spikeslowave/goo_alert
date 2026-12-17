@@ -24,6 +24,8 @@ canvas { display: block; position: absolute; left: 0; top: 0; }
 const CFG = {
   ROUND: 180,            // whole round
   SEIZURE_AT: 150,       // seizure starts here and lasts until ROUND
+  PREICTAL_AT: 105,      // spikes speed up from here until the seizure
+  BUILDUP_HEARTS: [108, 122, 136], // extra lives dropped during the build-up
   SEIZURE_SPREAD: 4,     // seconds between each chain joining the seizure
   SEIZURE_SPIKES_HURT: false, // set true to let seizure discharges impale players too
   SPEED: 162,            // how fast the recording scrolls (px per second); paper = 10 s
@@ -523,7 +525,8 @@ function startPlay() {
   G.startAt = now;
   G.nextBad = 4; G.nextSpike = 3; G.nextPin = 8; G.nextHeart = 35;
   G.hvPlan = [{ at: rand(35, 45) }];          // one hyperventilation
-  G.photicPlan = [{ at: rand(100, 110) }];    // photic later in the round
+  G.photicPlan = [{ at: 93 }];               // photic at 1:33
+  G.buildHearts = CFG.BUILDUP_HEARTS.map((at) => ({ at }));
   banner('GO!', '#4ADE80', 1);
   SFX.go();
 }
@@ -551,7 +554,7 @@ function spikeInterval() {
   if (seizureOn()) return 7;
   if (hvActive()) return 3;
   const t = gt();
-  if (t > 120) return 3.2 - 2.3 * Math.min(1, (t - 120) / 30);
+  if (t > CFG.PREICTAL_AT) return 3.2 - 2.3 * Math.min(1, (t - CFG.PREICTAL_AT) / (CFG.SEIZURE_AT - CFG.PREICTAL_AT));
   return 3.2;
 }
 function spawnBad() {
@@ -672,6 +675,7 @@ function updateGame(dt) {
       if (!hp.warned && t >= hp.at - CFG.HV_WARN) { hp.warned = true; G.hvWarnUntil = now + CFG.HV_WARN; SFX.warn(); }
       if (!hp.started && t >= hp.at) { hp.started = true; G.hv.push({ s: now, e: now + CFG.HV_LEN }); banner('HYPERVENTILATION!', '#FF9F1C', 1.6); }
     }
+    for (const bh of G.buildHearts || []) if (!bh.done && t >= bh.at) { bh.done = true; spawnPickup('heart'); }
     for (const pp of G.photicPlan) {
       if (!pp.items && t >= pp.at - 15) { pp.items = true; const n = clamp(Math.round(players.size * 0.75) + 2, 4, 10); for (let i = 0; i < n; i++) spawnPickup('glasses'); }
       if (!pp.items2 && t >= pp.at - 7) { pp.items2 = true; spawnPickup('glasses'); spawnPickup('glasses'); }
