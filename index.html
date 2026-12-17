@@ -144,7 +144,7 @@ function vnoise(seed, T, rate) {
 let now = performance.now() / 1000;
 const G = {
   mode: 'lobby', startAt: 0, cdEnd: 0, endAt: 0, result: null,
-  quality: 100, spikes: [], hv: [], hvPlan: [], sz: null, hvWarnUntil: 0,
+  quality: 100, spikes: [], blinks: [], blob: null, winAt: 0, hv: [], hvPlan: [], sz: null, hvWarnUntil: 0,
   pickups: [], particles: [], floaters: [], banner: null,
   nextBad: 0, nextSpike: 0, nextPin: 0, nextHeart: 0,
   stats: { fixed: 0, hits: 0, bounces: 0, wasted: 0 }
@@ -169,16 +169,40 @@ function elecArt(ei, T, n) {
     const h = hs[k];
     if (T < h.s || T > h.e + 0.25) continue;
     const age = T - h.s, fade = T > h.e ? 1 - (T - h.e) / 0.25 : 1;
-    if (age < CFG.LOOSE_TIME) {
-      const r = Math.min(1, age / 1.2);
-      return fade * r * ((hash2(ei * 7 + 101, n) - 0.5) * 10 + vnoise(ei * 13 + 5, T, 1.6) * 9);
-    }
-    const k3 = Math.floor(T * 2.5);
-    const pop = hash2(ei * 17 + 3, k3) < 0.4 ? (hash2(ei * 19 + 9, k3) - 0.5) * 60 * Math.exp(-(T - k3 / 2.5) * 6) : 0;
-    return fade * (vnoise(ei * 13 + 5, T, 0.9) * 28 + (hash2(ei * 7 + 101, n) - 0.5) * 14 + pop);
+    // loose first (milder), then fully off
+    const r = fade * (age < CFG.LOOSE_TIME ? 0.45 * Math.min(1, age / 1.2) : 1);
+    return r * artefact(h.kind, ei, T, n);
   }
   return 0;
 }
+// Different kinds of electrode artefact (values in px, + is down)
+const ARTEFACTS = [['pop', 2], ['line', 2], ['sweat', 1.5], ['muscle', 1.5], ['detached', 2]];
+const TEMPORAL = new Set(['F7', 'T3', 'T5', 'F8', 'T4', 'T6']);
+function artefact(kind, ei, T, n) {
+  const fuzz = hash2(ei * 7 + 101, n) - 0.5;
+  switch (kind) {
+    case 'line': // 50 Hz mains: a thick fuzzy band
+      return ((n & 1) * 2 - 1) * 7 + fuzz * 6;
+    case 'sweat': // slow sway
+      return vnoise(ei * 13 + 5, T, 0.35) * 32 + vnoise(ei * 13 + 9, T, 1.1) * 6;
+    case 'muscle': { // bursts of fast EMG
+      const k = Math.floor(T * 1.4), f = T * 1.4 - k;
+      const env = hash2(ei * 23 + 1, k) < 0.6 ? Math.sin(Math.PI * f) : 0.08;
+      return fuzz * 34 * env;
+    }
+    case 'pop': { // electrode pops: sudden jumps that decay
+      const k = Math.floor(T * 1.2), t0 = k / 1.2;
+      const pop = hash2(ei * 17 + 3, k) < 0.55 ? (hash2(ei * 19 + 9, k) < 0.5 ? -1 : 1) * (26 + 20 * hash2(ei * 29, k)) * Math.exp(-(T - t0) * 5) : 0;
+      return pop + fuzz * 3;
+    }
+    default: { // detached: big wandering that clips at the amplifier limit
+      const v = vnoise(ei * 13 + 5, T, 0.7) * 48 + fuzz * 5;
+      return Math.max(-30, Math.min(30, v));
+    }
+  }
+}
+// Eye blinks: harmless, frontal (Fp) channels only
+const blinkShape = (dx) => (dx < 0 || dx > 60) ? 0 : 30 * Math.pow(Math.sin(Math.PI * dx / 60), 1.6);
 function hvEnv(T) {
   let env = 0;
   for (const h of G.hv) {
@@ -208,6 +232,7 @@ function chanValue(ci, T, n) {
   v += elecArt(c.ia, T, n) - 0.9 * elecArt(c.ib, T, n);
   if (G.hv.length) v += hvVal(ci, T);
   if (G.sz) v += szVal(c, T);
+  if (c.a[0] === 'F' && c.a[1] === 'p') for (let k = 0; k < G.blinks.length; k++) v += blinkShape((T - G.blinks[k]) * CFG.SPEED);
   const sl = chSpikes[ci];
   for (let k = 0; k < sl.length; k++) { const s = sl[k]; v += s.pol * s.scale * shape(s.type, (T - s.ts) * CFG.SPEED); }
   return v;
@@ -323,6 +348,7 @@ function doAction(p) {
     return;
   }
   if (onPuddle(p)) return; // already holding goo
+  if (G.blob && !G.blob.dead && Math.hypot(p.x - G.blob.x, p.y - 28 - G.blob.y) < 140) { p.goo = false; hitBlob(p); return; }
   const ci = nearestBadChannel(p);
   p.goo = false;
   if (ci == null) {
@@ -469,7 +495,7 @@ function startCountdown() {
   const list = [...players.values()];
   list.forEach((p, i) => resetForRound(p, i, list.length));
   ELEC.forEach((e) => { e.hist = []; });
-  Object.assign(G, { mode: 'countdown', cdEnd: now + 3, quality: 100, spikes: [], hv: [], sz: null, hvWarnUntil: 0,
+  Object.assign(G, { mode: 'countdown', cdEnd: now + 3, quality: 100, spikes: [], blinks: [], blob: null, winAt: 0, nextBlink: 0, hv: [], sz: null, hvWarnUntil: 0,
     pickups: [], particles: [], floaters: [], banner: null, result: null,
     stats: { fixed: 0, hits: 0, bounces: 0, wasted: 0 } });
   G.lastCount = 4;
@@ -523,15 +549,87 @@ function spawnBad() {
   const ei = cand[Math.floor(Math.random() * cand.length)];
   const e = ELEC[ei];
   e.hist = e.hist.filter((h) => h.e > now - 12);
-  e.hist.push({ s: now, e: Infinity });
+  let pool = ARTEFACTS;
+  if (seizureOn()) pool = [['pop', 2], ['detached', 3], ['muscle', 1]];
+  else if (TEMPORAL.has(e.name)) pool = ARTEFACTS.map(([k, w]) => [k, k === 'muscle' ? w * 2.5 : w]);
+  let tot = pool.reduce((a, b) => a + b[1], 0), r = Math.random() * tot, kind = 'detached';
+  for (const [k, w] of pool) { if ((r -= w) < 0) { kind = k; break; } }
+  e.hist.push({ s: now, e: Infinity, kind });
 }
-function spawnSpike() {
+const SPIKE_ELECTRODES = ELEC.map((e, i) => i).filter((i) => !/^Fp/.test(ELEC[i].name)); // Fp spikes look like blinks
+function spawnSpike(ei, atX) {
   let tot = SPIKE_TYPES.reduce((a, b) => a + b[1], 0), r = Math.random() * tot, type = 'spikeWave';
   for (const [t, w] of SPIKE_TYPES) { if ((r -= w) < 0) { type = t; break; } }
-  const ei = Math.floor(Math.random() * ELEC.length);
+  if (ei == null) ei = SPIKE_ELECTRODES[Math.floor(Math.random() * SPIKE_ELECTRODES.length)];
   const chans = [];
   CH.forEach((c, ci) => { if (c.ib === ei) chans.push({ ci, pol: 1 }); else if (c.ia === ei) chans.push({ ci, pol: -1 }); });
-  G.spikes.push({ ts: now, type, scale: rand(0.85, 1.15), chans });
+  const ts = atX == null ? now : now - (PAPER.r - atX) / CFG.SPEED;
+  G.spikes.push({ ts, type, scale: rand(1, 1.25), chans });
+}
+function spikeX(s) { return PAPER.r - (now - s.ts) * CFG.SPEED; }
+// Ghosts floating over a spike shrink it until it is harmless
+function hauntSpikes(dt) {
+  if (G.mode !== 'play') return;
+  for (const p of players.values()) {
+    if (!p.ghost || p.x < PAPER.x) continue;
+    const by = p.y - 28;
+    for (const s of G.spikes) {
+      if (s.scale <= 0.2) continue;
+      if (Math.abs(spikeX(s) + 15 - p.x) > 55) continue;
+      if (!s.chans.some((sc) => Math.abs(CH[sc.ci].cy - by) < 55)) continue;
+      s.scale = Math.max(0.15, s.scale - dt * 1.4);
+      if (!s.haunted) { s.haunted = true; G.stats.haunted = (G.stats.haunted || 0) + 1; float('shrunk!', p.x, p.y - 100, '#C9CED8'); }
+      if (Math.random() < dt * 20) G.particles.push({ x: spikeX(s) + rand(-10, 20), y: by + rand(-20, 20), vx: rand(-20, 20), vy: -40, g: 0, life: 0.5, r: 3, color: '#E6E9F2' });
+    }
+  }
+}
+// The ictal blob: the seizure's boss
+function updateBlob(dt) {
+  const b = G.blob;
+  if (!b) return;
+  b.wob += dt;
+  b.flash = Math.max(0, b.flash - dt * 3);
+  if (b.dead || !seizureOn()) { b.gone = Math.min(1, b.gone + dt * 1.5); if (b.gone >= 1) G.blob = null; return; }
+  const ghostNear = [...players.values()].some((p) => p.ghost && Math.hypot(p.x - b.x, p.y - 28 - b.y) < 90);
+  b.slowed = ghostNear;
+  const speed = ghostNear ? 30 : 95;
+  if (now >= b.nextMove || Math.hypot(b.tx - b.x, b.ty - b.y) < 8) {
+    const inv = CH.filter((c) => now >= G.sz.on[c.gi]);
+    const c = inv[Math.floor(Math.random() * inv.length)] || CH[8];
+    b.tx = rand(PAPER.x + 320, PAPER.r - 120); b.ty = c.cy;
+    b.nextMove = now + rand(2.5, 4);
+  }
+  const dx = b.tx - b.x, dy = b.ty - b.y, d = Math.hypot(dx, dy);
+  if (d > 1) { b.x += dx / d * Math.min(d, speed * dt); b.y += dy / d * Math.min(d, speed * dt); }
+  if (now >= b.nextSpit && !ghostNear) {
+    let best = 0, bd = 1e9;
+    CH.forEach((c, ci) => { const dd = Math.abs(c.cy - b.y); if (dd < bd) { bd = dd; best = ci; } });
+    const c = CH[best];
+    const ei = /^Fp/.test(c.a) ? c.ib : (Math.random() < 0.5 ? c.ia : c.ib);
+    spawnSpike(ei, b.x - 50);
+    b.nextSpit = now + rand(2.2, 3.6);
+    burst(b.x - 40, b.y, '#B57BFF', 6, 120, 0);
+  }
+  for (const p of players.values()) {
+    if (p.ghost || now < p.invulnUntil) continue;
+    if (Math.hypot(p.x - b.x, p.y - 28 - b.y) < 50) hitPlayer(p);
+  }
+}
+function hitBlob(p) {
+  const b = G.blob;
+  b.hp--; b.flash = 1;
+  G.stats.blobHits = (G.stats.blobHits || 0) + 1;
+  SFX.splat(); tone(120, 0.25, { type: 'sawtooth', slide: 60, vol: 0.1 });
+  burst(b.x, b.y, GOO.GOO_BLUE, 22, 260);
+  float('SPLAT!', b.x, b.y - 70, '#4FD1FF');
+  if (b.hp <= 0) {
+    b.dead = true;
+    G.sz.end = now;
+    G.winAt = now + 2;
+    burst(b.x, b.y, '#B57BFF', 40, 380);
+    banner('SEIZURE STOPPED!', '#4ADE80', 2.5);
+    SFX.cap();
+  }
 }
 function spawnPickup(kind) {
   const ci = Math.floor(Math.random() * CH.length);
@@ -546,7 +644,7 @@ function updateGame(dt) {
   }
   if (G.mode === 'play') {
     const t = gt();
-    if (t >= G.nextBad) { spawnBad(); G.nextBad = t + badInterval() * rand(0.7, 1.3); }
+    if (t >= G.nextBad && !G.winAt) { spawnBad(); G.nextBad = t + badInterval() * rand(0.7, 1.3); }
     if (t >= G.nextSpike) { spawnSpike(); G.nextSpike = t + spikeInterval() * rand(0.6, 1.4); }
     if (t >= G.nextPin) { spawnPickup('pin'); G.nextPin = t + rand(10, 16); }
     if (t >= G.nextHeart) { if (!G.pickups.some((k) => k.kind === 'heart' && !k.taken)) spawnPickup('heart'); G.nextHeart = t + rand(30, 40); }
@@ -561,17 +659,27 @@ function updateGame(dt) {
       const on = [], amp = [];
       order.forEach((g, i) => { on[g] = now + i * CFG.SEIZURE_SPREAD; amp[g] = [1, 0.85, 0.65, 0.55, 0.5][i]; });
       G.sz = { on, amp, end: now + (CFG.ROUND - CFG.SEIZURE_AT) };
+      const n = Math.max(1, alivePlayers().length);
+      const startCh = CH.findIndex((c) => c.gi === order[0]) + 1;
+      G.blob = { x: PAPER.r - 220, y: CH[startCh].cy, tx: PAPER.r - 300, ty: CH[startCh].cy, hp: Math.max(5, Math.round(n * 1.5) + 2), maxHp: 0,
+        flash: 0, born: now, nextSpit: now + 2.5, nextMove: now + 2, dead: false, gone: 0, wob: 0 };
+      G.blob.maxHp = G.blob.hp;
       banner('SEIZURE!', '#E5484D', 2);
       SFX.seizure();
     }
+    if (t >= (G.nextBlink || 0)) { G.blinks.push(now); G.nextBlink = t + rand(3, 8); if (Math.random() < 0.25) G.blinks.push(now + 0.45); }
+    updateBlob(dt);
+    if (G.winAt && now >= G.winAt) { G.winAt = 0; endRound(true, 'You stopped the seizure with goo!'); }
     // quality
     let drain = 0;
     ELEC.forEach((e, i) => { if (isBad(i)) drain += now - badSince(i) < CFG.LOOSE_TIME ? CFG.DRAIN_LOOSE : CFG.DRAIN_OFF; });
-    G.quality = clamp(G.quality + (CFG.QUALITY_REGEN - drain) * dt, 0, 100);
+    if (!G.winAt) G.quality = clamp(G.quality + (CFG.QUALITY_REGEN - drain) * dt, 0, 100);
   }
   // prune scrolled-out spikes
   G.spikes = G.spikes.filter((s) => (now - s.ts) * CFG.SPEED < PAPER.w + 220);
   G.hv = G.hv.filter((h) => h.e > now - PAPER.w / CFG.SPEED - 2);
+  G.blinks = G.blinks.filter((b) => (now - b) * CFG.SPEED < PAPER.w + 80);
+  hauntSpikes(dt);
   G.pickups = G.pickups.filter((k) => !k.taken && now - k.born < k.ttl);
   chSpikes = CH.map(() => []);
   for (const s of G.spikes) for (const sc of s.chans) chSpikes[sc.ci].push({ ts: s.ts, type: s.type, scale: s.scale, pol: sc.pol });
@@ -587,7 +695,7 @@ function updateGame(dt) {
   }
 
   if (G.mode === 'play') {
-    if (G.quality <= 0) endRound(false, 'The recording became unreadable');
+    if (G.quality <= 0 && !G.winAt) endRound(false, 'The recording became unreadable');
     else if (players.size > 0 && alivePlayers().length === 0) endRound(false, 'Everybody got impaled');
     else if (gt() >= CFG.ROUND) endRound(true, 'The seizure is over and the recording is saved');
   }
@@ -722,11 +830,13 @@ function playerView(p) {
   if (G.mode === 'lobby') h = 'Waiting for the host to start…';
   else if (G.mode === 'countdown') h = 'Get ready!';
   else if (G.mode === 'end') h = G.result && G.result.win ? 'Everybody wins!' : 'Recording lost';
-  else if (p.ghost) { a = 'NO HANDS'; h = 'You are a ghost. Cheer your crew on!'; }
+  else if (p.ghost) { a = 'NO HANDS'; h = G.blob && !G.blob.dead ? 'Float near the blob to slow it down!' : 'Float over spikes to shrink them!'; hc = '#E6E9F2'; }
   else {
-    if (p.goo) a = 'APPLY GOO'; else if (onPuddle(p)) a = 'GRAB GOO';
+    if (p.goo) a = G.blob && !G.blob.dead && Math.hypot(p.x - G.blob.x, p.y - 28 - G.blob.y) < 140 ? 'THROW GOO' : 'APPLY GOO'; else if (onPuddle(p)) a = 'GRAB GOO';
     if (now < G.hvWarnUntil) { h = 'HV incoming! Grab a pinwheel'; hc = '#FF9F1C'; }
     else if (hvOnScreen()) { h = p.pin ? 'Pinwheel spinning: you stay steady' : 'Hyperventilation! Slow waves bounce you'; hc = '#FF9F1C'; }
+    else if (p.goo && G.blob && !G.blob.dead && Math.hypot(p.x - G.blob.x, p.y - 28 - G.blob.y) < 140) { h = 'Throw the goo at the blob!'; hc = '#B57BFF'; }
+    else if (G.blob && !G.blob.dead && !p.goo) { h = 'Grab goo and hit the blob!'; hc = '#B57BFF'; }
     else if (p.goo && nearestBadChannel(p) != null) { h = 'Press to glue the electrode!'; hc = '#4FD1FF'; }
     else if (p.goo) { h = 'Get close to a noisy channel'; hc = '#4FD1FF'; }
     else if (onPuddle(p)) { h = 'Grab some goo!'; hc = '#4FD1FF'; }
@@ -903,7 +1013,74 @@ function drawTraces() {
     }
     ctx.stroke();
   }
+  // spikes drawn a little thicker so they stand out from the background
+  ctx.lineWidth = 3.2;
+  for (const s of G.spikes) {
+    if (s.scale < 0.4) continue;
+    for (const sc of s.chans) {
+      const c = CH[sc.ci];
+      ctx.strokeStyle = c.red ? '#C0142C' : '#0D0F16';
+      ctx.beginPath();
+      const na = Math.floor((s.ts - 22 / CFG.SPEED) * FS), nb = Math.ceil((s.ts + 40 / CFG.SPEED) * FS);
+      for (let n = na; n <= Math.min(nb, n1); n++) {
+        const T = n / FS, x = PAPER.r - (now - T) * CFG.SPEED, y = c.cy + chanValue(sc.ci, T, n);
+        if (n === na) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  }
   ctx.restore();
+}
+
+function drawBlob() {
+  const b = G.blob;
+  if (!b) return;
+  const k = 1 - b.gone, R = 46 * (0.6 + 0.4 * k) * (1 + b.flash * 0.15);
+  ctx.save();
+  ctx.globalAlpha = k;
+  ctx.translate(b.x, b.y);
+  // glow
+  ctx.fillStyle = 'rgba(181,123,255,.25)';
+  ctx.beginPath(); ctx.arc(0, 0, R * 1.5 + Math.sin(b.wob * 6) * 4, 0, TAU); ctx.fill();
+  // wobbly body
+  ctx.beginPath();
+  for (let i = 0; i <= 40; i++) {
+    const a = i / 40 * TAU;
+    const rr = R * (1 + 0.09 * Math.sin(a * 5 + b.wob * 7) + 0.06 * Math.sin(a * 3 - b.wob * 5));
+    const x = Math.cos(a) * rr, y = Math.sin(a) * rr * 0.9;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fillStyle = b.flash > 0.5 ? '#FFFFFF' : '#8E4EC6';
+  ctx.fill();
+  ctx.lineWidth = 6; ctx.strokeStyle = GOO.INK; ctx.lineJoin = 'round'; ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,.35)';
+  ctx.beginPath(); ctx.ellipse(-R * 0.35, -R * 0.4, R * 0.25, R * 0.14, -0.6, 0, TAU); ctx.fill();
+  // angry face
+  ctx.fillStyle = '#fff'; ctx.strokeStyle = GOO.INK; ctx.lineWidth = 3.5;
+  [[-15, -6], [15, -6]].forEach(([ex, ey]) => { ctx.beginPath(); ctx.ellipse(ex, ey, 9, 10, 0, 0, TAU); ctx.fill(); ctx.stroke(); });
+  ctx.fillStyle = GOO.INK;
+  [[-13, -3], [17, -3]].forEach(([ex, ey]) => { ctx.beginPath(); ctx.arc(ex, ey, 4, 0, TAU); ctx.fill(); });
+  ctx.lineWidth = 4.5; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-26, -20); ctx.lineTo(-6, -13); ctx.moveTo(26, -20); ctx.lineTo(6, -13); ctx.stroke();
+  // jagged mouth (a little spike-wave)
+  ctx.lineWidth = 3.5;
+  ctx.beginPath(); ctx.moveTo(-16, 16); ctx.lineTo(-9, 12); ctx.lineTo(-4, 4); ctx.lineTo(1, 18); ctx.lineTo(7, 12); ctx.lineTo(16, 16); ctx.stroke();
+  // orbiting sparks
+  for (let i = 0; i < 3; i++) {
+    const a = b.wob * 2.5 + i * TAU / 3, sx = Math.cos(a) * (R + 16), sy = Math.sin(a) * (R + 10);
+    ctx.fillStyle = '#FFD23F'; ctx.strokeStyle = GOO.INK; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(sx, sy - 9); ctx.lineTo(sx + 4, sy - 1); ctx.lineTo(sx + 1, sy - 1); ctx.lineTo(sx + 3, sy + 9); ctx.lineTo(sx - 4, sy); ctx.lineTo(sx - 1, sy); ctx.closePath(); ctx.fill(); ctx.stroke();
+  }
+  ctx.restore();
+  // health bar
+  if (!b.dead && k > 0.5) {
+    const w = 130, x = b.x - w / 2, y = b.y - R - 40;
+    ctx.fillStyle = '#070A14'; rr(x - 3, y - 3, w + 6, 18, 9); ctx.fill();
+    ctx.fillStyle = '#3A1E52'; rr(x, y, w, 12, 6); ctx.fill();
+    ctx.fillStyle = '#B57BFF'; rr(x, y, w * b.hp / b.maxHp, 12, 6); ctx.fill();
+    txt('SEIZURE' + (b.slowed ? ' (slowed)' : ''), b.x, y - 6, 15, '#E9D8FF', { align: 'center', stroke: 4 });
+  }
 }
 
 function drawTube() {
@@ -952,6 +1129,7 @@ function drawPanel() {
     else { heartPath(ctx, k.x, k.y - 21 + bobY, 1.3); ctx.fillStyle = '#FF4D6D'; ctx.fill(); ctx.lineWidth = 2.5; ctx.stroke(); }
     ctx.restore();
   }
+  drawBlob();
   // characters, back to front
   const list = [...players.values()].sort((a, b) => a.y - b.y);
   for (const p of list) {
@@ -1050,9 +1228,9 @@ function drawLobby() {
   // rules + start
   const rules = [
     ['Goo', 'Stand in the goo puddle, grab goo, press again near a noisy channel.', '#4FD1FF'],
-    ['Spikes', 'Spikes roll in from the right. Get out of the way.', '#E5484D'],
+    ['Spikes', 'Spikes roll in from the right: dodge them. Blinks are harmless. Ghosts shrink spikes.', '#E5484D'],
     ['Hyperventilation', 'Edges pulse, slow waves bounce you. Pinwheels keep you steady.', '#FF9F1C'],
-    ['Seizure', 'Electrodes pop off fast. Keep quality above zero to win.', '#8E4EC6']
+    ['Seizure', 'A blob appears. Hit it with goo to stop the seizure, and keep quality above zero.', '#8E4EC6']
   ];
   const ry = 880, rh = 150, bw = 280, rw = (W - 240 - bw - 20 * 4) / 4;
   rules.forEach((r, i) => {
@@ -1123,7 +1301,8 @@ function drawOverlays() {
     [...players.values()].forEach((p, i) => drawCritter(ctx, x0 + i * 72, by + 300, 64, { color: GOO.COLORS[p.colorIdx], ghost: p.ghost, cap: p.cap, t: now + i, moving: win && !p.ghost, facing: 1 }));
     const s = G.stats;
     const pl = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
-    txt(`${pl(s.fixed, 'electrode')} glued  ·  ${pl(s.hits, 'spike hit')}  ·  ${pl(s.bounces, 'HV bounce')}  ·  ${s.wasted} goo wasted`, W / 2, by + 380, 24, '#C9D1E6', { align: 'center', weight: 500 });
+    ctx.font = font(22, 500);
+    txt(`${pl(s.fixed, 'electrode')} glued  ·  ${pl(s.blobHits || 0, 'blob hit')}  ·  ${pl(s.hits, 'spike hit')}  ·  ${pl(s.haunted || 0, 'spike')} shrunk by ghosts  ·  ${pl(s.bounces, 'HV bounce')}`, W / 2, by + 380, 21, '#C9D1E6', { align: 'center', weight: 500 });
     txt(win ? `${alive.length} of ${players.size} made it without becoming ghosts` : `Quality at the end: ${Math.ceil(G.quality)}%`, W / 2, by + 420, 24, '#C9D1E6', { align: 'center', weight: 500 });
     txt('Press Space or click for a new round', W / 2, by + 500, 26, '#fff', { align: 'center', weight: 600 });
   }
