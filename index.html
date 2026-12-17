@@ -34,7 +34,7 @@ const CFG = {
   INVULN: 2,             // blinking time after a hit
   GOO_RANGE: 66,         // how close to a bad channel you must be (px from its line)
   LOOSE_TIME: 5,         // bad electrode: first loose (mild noise), then off (big artefacts)
-  HV_WARN: 2.5, HV_LEN: 5,
+  HV_WARN: 2.5, HV_LEN: 7,
   BOUNCE_DIST: 88, BOUNCE_TIME: 0.35, BOUNCE_COOLDOWN: 1.4,
   QUALITY_REGEN: 0.9,    // % per second
   DRAIN_LOOSE: 0.45, DRAIN_OFF: 1.0, // % per second per bad electrode
@@ -1111,6 +1111,18 @@ function drawPanel() {
     let alpha = 1;
     if (now < p.invulnUntil && Math.floor(now * 10) % 2 === 0) alpha = 0.35;
     if (!p.connected && !p.kb) alpha *= 0.4;
+    // soap bubble while HV slow waves sweep over a player without a pinwheel
+    if (!p.ghost && !p.pin && G.hv.length && p.x >= PAPER.x && hvEnv(now - (PAPER.r - p.x) / CFG.SPEED) > 0.25) {
+      const bx = p.x, by = p.y - 34, br = 46 + Math.sin(now * 5 + p.anim) * 2;
+      ctx.save();
+      ctx.fillStyle = 'rgba(110,195,255,0.28)';
+      ctx.strokeStyle = 'rgba(40,140,215,0.85)';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.ellipse(bx, by, br, br * 0.95, 0, 0, TAU); ctx.fill(); ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.arc(bx, by, br - 9, Math.PI * 1.1, Math.PI * 1.4); ctx.stroke();
+      ctx.restore();
+    }
     drawCritter(ctx, p.x, p.y, 64, { color: GOO.COLORS[p.colorIdx], goo: p.goo, pin: p.pin, cap: p.cap, ghost: p.ghost,
       t: p.anim, moving: p.moving, facing: p.facing, spin: p.spin, alpha, hurt: now < p.hurtUntil });
     const tagY = p.y - ((p.pin || p.ghost) ? 98 : 76);
