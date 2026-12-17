@@ -34,7 +34,7 @@ const CFG = {
   INVULN: 2,             // blinking time after a hit
   GOO_RANGE: 66,         // how close to a bad channel you must be (px from its line)
   LOOSE_TIME: 5,         // bad electrode: first loose (mild noise), then off (big artefacts)
-  HV_WARN: 2.5, HV_LEN: 7,
+  HV_WARN: 2.5, HV_LEN: 10,
   PHOTIC_WARN: 2.5, PHOTIC_LEN: 5,
   PHOTIC_STEPS: [3, 6, 10, 15, 20], // Hz, one after another during the stimulation
   BOUNCE_DIST: 88, BOUNCE_TIME: 0.35, BOUNCE_COOLDOWN: 1.4,
@@ -522,8 +522,8 @@ function startPlay() {
   G.mode = 'play';
   G.startAt = now;
   G.nextBad = 4; G.nextSpike = 3; G.nextPin = 8; G.nextHeart = 35;
-  G.hvPlan = [{ at: rand(40, 55) }, { at: rand(95, 115) }];
-  G.photicPlan = [{ at: rand(68, 82) }];
+  G.hvPlan = [{ at: rand(35, 45) }];          // one hyperventilation
+  G.photicPlan = [{ at: rand(100, 110) }];    // photic later in the round
   banner('GO!', '#4ADE80', 1);
   SFX.go();
 }
@@ -673,7 +673,8 @@ function updateGame(dt) {
       if (!hp.started && t >= hp.at) { hp.started = true; G.hv.push({ s: now, e: now + CFG.HV_LEN }); banner('HYPERVENTILATION!', '#FF9F1C', 1.6); }
     }
     for (const pp of G.photicPlan) {
-      if (!pp.items && t >= pp.at - 12) { pp.items = true; const n = clamp(Math.ceil(players.size / 2), 2, 5); for (let i = 0; i < n; i++) spawnPickup('glasses'); }
+      if (!pp.items && t >= pp.at - 15) { pp.items = true; const n = clamp(Math.round(players.size * 0.75) + 2, 4, 10); for (let i = 0; i < n; i++) spawnPickup('glasses'); }
+      if (!pp.items2 && t >= pp.at - 7) { pp.items2 = true; spawnPickup('glasses'); spawnPickup('glasses'); }
       if (!pp.warned && t >= pp.at - CFG.PHOTIC_WARN) { pp.warned = true; G.photicWarnUntil = now + CFG.PHOTIC_WARN; SFX.photicWarn(); }
       if (!pp.started && t >= pp.at) { pp.started = true; G.photic.push({ s: now, e: now + CFG.PHOTIC_LEN }); banner('PHOTIC STIMULATION!', '#FFE066', 1.6); }
     }
