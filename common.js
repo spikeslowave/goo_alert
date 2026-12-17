@@ -107,6 +107,20 @@ function drawCritter(ctx, x, y, size, o) {
   ctx.lineWidth = 4;
   ctx.stroke(o.hurt || o.ghost ? CRITTER.sad : CRITTER.mouth);
 
+  if (o.shades && !o.ghost) {
+    // sunglasses over the eyes
+    ctx.fillStyle = '#14161F';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.roundRect(34, 56, 25, 17, 7); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.roundRect(61, 56, 25, 17, 7); ctx.fill(); ctx.stroke();
+    ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(57, 61); ctx.lineTo(63, 61); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(34, 60); ctx.lineTo(22, 57); ctx.moveTo(86, 60); ctx.lineTo(98, 57); ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,.55)';
+    ctx.beginPath(); ctx.roundRect(38, 59, 8, 4, 2); ctx.fill();
+    ctx.beginPath(); ctx.roundRect(65, 59, 8, 4, 2); ctx.fill();
+  }
   if (o.cap && !o.ghost) {
     ctx.fillStyle = '#F4F1E8';
     ctx.lineWidth = 5;
@@ -158,6 +172,21 @@ function heartPath(ctx, x, y, s) {
   ctx.closePath();
 }
 
+function drawGlassesIcon(ctx, x, y, s) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(s, s);
+  ctx.fillStyle = '#14161F';
+  ctx.strokeStyle = GOO.INK;
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.roundRect(-15, -5, 13, 10, 4); ctx.fill(); ctx.stroke();
+  ctx.beginPath(); ctx.roundRect(2, -5, 13, 10, 4); ctx.fill(); ctx.stroke();
+  ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.moveTo(-2, -2); ctx.lineTo(2, -2); ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,.6)';
+  ctx.fillRect(-12, -3, 4, 2); ctx.fillRect(5, -3, 4, 2);
+  ctx.restore();
+}
 function drawPinwheelIcon(ctx, x, y, r, spin) {
   ctx.save();
   ctx.translate(x, y);

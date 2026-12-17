@@ -15,7 +15,7 @@ canvas { display: block; position: absolute; left: 0; top: 0; }
 <canvas id="c"></canvas>
 <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
-<script src="common.js?v=5"></script>
+<script src="common.js?v=6"></script>
 <script>
 'use strict';
 // ======================================================================
@@ -35,6 +35,8 @@ const CFG = {
   GOO_RANGE: 66,         // how close to a bad channel you must be (px from its line)
   LOOSE_TIME: 5,         // bad electrode: first loose (mild noise), then off (big artefacts)
   HV_WARN: 2.5, HV_LEN: 7,
+  PHOTIC_WARN: 2.5, PHOTIC_LEN: 5,
+  PHOTIC_STEPS: [3, 6, 10, 15, 20], // Hz, one after another during the stimulation
   BOUNCE_DIST: 88, BOUNCE_TIME: 0.35, BOUNCE_COOLDOWN: 1.4,
   QUALITY_REGEN: 0.9,    // % per second
   DRAIN_LOOSE: 0.45, DRAIN_OFF: 1.0, // % per second per bad electrode
@@ -63,6 +65,7 @@ const ELEC = [], eIdx = {}, CH = [];
       [a, b].forEach((e) => { if (!(e in eIdx)) { eIdx[e] = ELEC.length; ELEC.push({ name: e, hist: [] }); } });
       CH.push({ a, b, ia: eIdx[a], ib: eIdx[b], gi, cy: y + 22, label: a + '–' + b, red: b[0] === 'O',
         p0: Math.random() * TAU, p1: Math.random() * TAU, p2: Math.random() * TAU, alpha: b[0] === 'O' ? 3.4 : 2 });
+      CH[CH.length - 1].photicAmp = b[0] === 'O' ? 13 : (a[0] === 'P' || b[0] === 'P') ? 5 : 0;
       y += 44;
     });
     y += 14;
@@ -140,7 +143,7 @@ function vnoise(seed, T, rate) {
 let now = performance.now() / 1000;
 const G = {
   mode: 'lobby', startAt: 0, cdEnd: 0, endAt: 0, result: null,
-  quality: 100, spikes: [], blob: null, winAt: 0, hv: [], hvPlan: [], sz: null, hvWarnUntil: 0,
+  quality: 100, spikes: [], blob: null, winAt: 0, hv: [], photic: [], photicPlan: [], photicWarnUntil: 0, hvPlan: [], sz: null, hvWarnUntil: 0,
   pickups: [], particles: [], floaters: [], banner: null,
   nextBad: 0, nextSpike: 0, nextPin: 0, nextHeart: 0,
   stats: { fixed: 0, hits: 0, bounces: 0, wasted: 0 }
@@ -156,6 +159,8 @@ const badSince = (ei) => ELEC[ei].hist[ELEC[ei].hist.length - 1].s;
 const chanBad = (ci) => isBad(CH[ci].ia) || isBad(CH[ci].ib);
 const alivePlayers = () => [...players.values()].filter((p) => !p.ghost);
 const hvActive = () => G.hv.some((h) => now >= h.s && now <= h.e);
+const photicActive = () => G.photic.some((h) => now >= h.s && now <= h.e);
+const photicFreq = () => { const h = G.photic.find((x) => now >= x.s && now <= x.e); if (!h) return 0; const st = CFG.PHOTIC_STEPS; return st[Math.min(st.length - 1, Math.floor((now - h.s) / (CFG.PHOTIC_LEN / st.length)))]; };
 const hvOnScreen = () => G.hv.some((h) => now >= h.s && now <= h.e + 0.6 + PAPER.w / CFG.SPEED);
 const seizureOn = () => !!G.sz && now < G.sz.end;
 
@@ -197,6 +202,17 @@ function artefact(kind, ei, T, n) {
     }
   }
 }
+// Photic driving: occipital channels follow the flash frequency
+function photicVal(c, T) {
+  let v = 0;
+  for (const h of G.photic) {
+    if (T < h.s || T > h.e + 0.2) continue;
+    const st = CFG.PHOTIC_STEPS, step = Math.min(st.length - 1, Math.floor((T - h.s) / (CFG.PHOTIC_LEN / st.length)));
+    const env = clamp((T - h.s) / 0.25, 0, 1) * clamp((h.e + 0.2 - T) / 0.2, 0, 1);
+    v += c.photicAmp * env * Math.sin(TAU * st[step] * (T - h.s));
+  }
+  return v;
+}
 function hvEnv(T) {
   let env = 0;
   for (const h of G.hv) {
@@ -225,6 +241,7 @@ function chanValue(ci, T, n) {
   let v = c.alpha * Math.sin(TAU * 10 * T + c.p0) + 2.2 * Math.sin(TAU * 5.3 * T + c.p1) + 1.8 * Math.sin(TAU * 2.1 * T + c.p2) + (hash2(ci + 500, n) - 0.5) * 2.6;
   v += elecArt(c.ia, T, n) - 0.9 * elecArt(c.ib, T, n);
   if (G.hv.length) v += hvVal(ci, T);
+  if (G.photic.length && c.photicAmp) v += photicVal(c, T);
   if (G.sz) v += szVal(c, T);
   const sl = chSpikes[ci];
   for (let k = 0; k < sl.length; k++) { const s = sl[k]; v += s.pol * s.scale * shape(s.type, (T - s.ts) * CFG.SPEED); }
@@ -276,6 +293,7 @@ const SFX = {
   whirr: () => noise(0.4, { freq: 3000, vol: 0.06 }),
   warn: () => { for (let i = 0; i < 3; i++) tone(620, 0.25, { type: 'square', slide: 420, vol: 0.06, at: i * 0.5 }); },
   seizure: () => { for (let i = 0; i < 4; i++) { tone(880, 0.18, { type: 'square', vol: 0.06, at: i * 0.4 }); tone(660, 0.18, { type: 'square', vol: 0.06, at: i * 0.4 + 0.2 }); } },
+  photicWarn: () => { for (let i = 0; i < 4; i++) tone(1320, 0.08, { type: 'triangle', vol: 0.06, at: i * 0.35 }); tone(990, 0.3, { type: 'triangle', vol: 0.06, at: 1.4 }); },
   ghost: () => tone(500, 0.6, { type: 'sine', slide: 150, vol: 0.1 }),
   count: () => tone(440, 0.12, { type: 'triangle', vol: 0.1 }),
   go: () => tone(880, 0.3, { type: 'triangle', vol: 0.12 }),
@@ -289,12 +307,12 @@ const SFX = {
 function newPlayer(pid, name, colorIdx) {
   return { pid, name, colorIdx, conn: null, connected: true, lostAt: 0, kb: false,
     x: 0, y: 0, inx: 0, iny: 0, facing: 1, moving: false, anim: Math.random() * 10,
-    lives: CFG.LIVES, cap: false, capProg: 0, goo: false, pin: false, ghost: false,
+    lives: CFG.LIVES, cap: false, capProg: 0, goo: false, pin: false, shades: false, ghost: false,
     invulnUntil: 0, hurtUntil: 0, bounceUntil: 0, bvy: 0, bounceCd: 0, spin: 0, spinBoost: 0,
     lastSent: '', lastSentAt: 0 };
 }
 function resetForRound(p, i, n) {
-  Object.assign(p, { lives: CFG.LIVES, cap: false, capProg: 0, goo: false, pin: false, ghost: false,
+  Object.assign(p, { lives: CFG.LIVES, cap: false, capProg: 0, goo: false, pin: false, shades: false, ghost: false,
     invulnUntil: 0, hurtUntil: 0, bounceUntil: 0, bounceCd: 0, inx: 0, iny: 0, facing: 1 });
   placeInStrip(p, i, n);
 }
@@ -371,6 +389,7 @@ function hitPlayer(p) {
   p.hurtUntil = now + 0.6;
   p.goo = false;
   p.pin = false;
+  p.shades = false;
   G.stats.hits++;
   sendTo(p, { t: 'hit' });
   burst(p.x, p.y - 30, '#FF4D6D', 16, 260);
@@ -425,6 +444,8 @@ function updatePlayer(p, dt) {
   let ix = p.inx, iy = p.iny;
   const m = Math.hypot(ix, iy);
   if (m < 0.15 || !canMove) { ix = 0; iy = 0; } else if (m > 1) { ix /= m; iy /= m; }
+  p.dazzled = isDazzled(p);
+  if (p.dazzled) { ix = -ix; iy = -iy; }
   p.moving = ix !== 0 || iy !== 0;
   if (ix > 0.1) p.facing = 1; else if (ix < -0.1) p.facing = -1;
   if (now < p.bounceUntil) {
@@ -447,6 +468,7 @@ function updatePlayer(p, dt) {
     if (k.taken) continue;
     if (Math.hypot(k.x - p.x, k.y - p.y) > 40) continue;
     if (k.kind === 'pin' && !p.pin) { p.pin = true; k.taken = true; SFX.pickup(); float('pinwheel!', p.x, p.y - 90, '#FFD23F'); }
+    if (k.kind === 'glasses' && !p.shades) { p.shades = true; k.taken = true; SFX.pickup(); float('sunglasses!', p.x, p.y - 90, '#FFE066'); }
     if (k.kind === 'heart' && p.lives < CFG.MAX_LIVES) { p.lives++; k.taken = true; SFX.pickup(); float('+1 life', p.x, p.y - 90, '#FF4D6D'); }
   }
   if (p.x < PAPER.x) return; // the left strip is safe
@@ -473,6 +495,9 @@ function updatePlayer(p, dt) {
     }
   }
 }
+function isDazzled(p) {
+  return G.mode === 'play' && !p.ghost && !p.shades && p.x >= PAPER.x && photicActive();
+}
 function blocked(x, y, p) {
   if (p.ghost) return false;
   const b = TUBE_BLOCK;
@@ -488,7 +513,7 @@ function startCountdown() {
   const list = [...players.values()];
   list.forEach((p, i) => resetForRound(p, i, list.length));
   ELEC.forEach((e) => { e.hist = []; });
-  Object.assign(G, { mode: 'countdown', cdEnd: now + 3, quality: 100, spikes: [], blob: null, winAt: 0, hv: [], sz: null, hvWarnUntil: 0,
+  Object.assign(G, { mode: 'countdown', cdEnd: now + 3, quality: 100, spikes: [], blob: null, winAt: 0, hv: [], photic: [], photicWarnUntil: 0, sz: null, hvWarnUntil: 0,
     pickups: [], particles: [], floaters: [], banner: null, result: null,
     stats: { fixed: 0, hits: 0, bounces: 0, wasted: 0 } });
   G.lastCount = 4;
@@ -498,6 +523,7 @@ function startPlay() {
   G.startAt = now;
   G.nextBad = 4; G.nextSpike = 3; G.nextPin = 8; G.nextHeart = 35;
   G.hvPlan = [{ at: rand(40, 55) }, { at: rand(95, 115) }];
+  G.photicPlan = [{ at: rand(68, 82) }];
   banner('GO!', '#4ADE80', 1);
   SFX.go();
 }
@@ -626,7 +652,7 @@ function hitBlob(p) {
 }
 function spawnPickup(kind) {
   const ci = Math.floor(Math.random() * CH.length);
-  G.pickups.push({ kind, x: rand(PAPER.x + 160, PAPER.r - 140), y: CH[ci].cy + 16, born: now, ttl: kind === 'pin' ? 20 : 15 });
+  G.pickups.push({ kind, x: rand(PAPER.x + 160, PAPER.r - 140), y: CH[ci].cy + 16, born: now, ttl: kind === 'heart' ? 15 : 20 });
 }
 
 function updateGame(dt) {
@@ -646,6 +672,12 @@ function updateGame(dt) {
       if (!hp.warned && t >= hp.at - CFG.HV_WARN) { hp.warned = true; G.hvWarnUntil = now + CFG.HV_WARN; SFX.warn(); }
       if (!hp.started && t >= hp.at) { hp.started = true; G.hv.push({ s: now, e: now + CFG.HV_LEN }); banner('HYPERVENTILATION!', '#FF9F1C', 1.6); }
     }
+    for (const pp of G.photicPlan) {
+      if (!pp.items && t >= pp.at - 12) { pp.items = true; const n = clamp(Math.ceil(players.size / 2), 2, 5); for (let i = 0; i < n; i++) spawnPickup('glasses'); }
+      if (!pp.warned && t >= pp.at - CFG.PHOTIC_WARN) { pp.warned = true; G.photicWarnUntil = now + CFG.PHOTIC_WARN; SFX.photicWarn(); }
+      if (!pp.started && t >= pp.at) { pp.started = true; G.photic.push({ s: now, e: now + CFG.PHOTIC_LEN }); banner('PHOTIC STIMULATION!', '#FFE066', 1.6); }
+    }
+    for (const p of players.values()) { if (p.dazzled && !p.wasDazzled) { G.stats.dazzled = (G.stats.dazzled || 0) + 1; float('dazzled!', p.x, p.y - 90, '#FFE066'); } p.wasDazzled = p.dazzled; }
     if (!G.sz && t >= CFG.SEIZURE_AT) {
       const left = Math.random() < 0.5;
       const order = left ? [0, 1, 4, 2, 3] : [3, 2, 4, 1, 0];
@@ -670,6 +702,7 @@ function updateGame(dt) {
   // prune scrolled-out spikes
   G.spikes = G.spikes.filter((s) => (now - s.ts) * CFG.SPEED < PAPER.w + 220);
   G.hv = G.hv.filter((h) => h.e > now - PAPER.w / CFG.SPEED - 2);
+  G.photic = G.photic.filter((h) => h.e > now - PAPER.w / CFG.SPEED - 2);
   hauntSpikes(dt);
   G.pickups = G.pickups.filter((k) => !k.taken && now - k.born < k.ttl);
   chSpikes = CH.map(() => []);
@@ -824,7 +857,9 @@ function playerView(p) {
   else if (p.ghost) { a = 'NO HANDS'; h = G.blob && !G.blob.dead ? 'Float near the blob to slow it down!' : 'Float over spikes to shrink them!'; hc = '#E6E9F2'; }
   else {
     if (p.goo) a = G.blob && !G.blob.dead && Math.hypot(p.x - G.blob.x, p.y - 28 - G.blob.y) < 140 ? 'THROW GOO' : 'APPLY GOO'; else if (onPuddle(p)) a = 'GRAB GOO';
-    if (now < G.hvWarnUntil) { h = 'HV incoming! Grab a pinwheel'; hc = '#FF9F1C'; }
+    if (now < G.photicWarnUntil) { h = p.shades ? 'Photic coming. Your sunglasses are on!' : 'Photic coming! Grab sunglasses'; hc = '#FFE066'; }
+    else if (photicActive()) { h = p.shades ? 'Cool in your shades' : (p.dazzled ? 'Dazzled! Your controls are reversed' : 'Photic! Stay off the traces or wear shades'); hc = '#FFE066'; }
+    else if (now < G.hvWarnUntil) { h = 'HV incoming! Grab a pinwheel'; hc = '#FF9F1C'; }
     else if (hvOnScreen()) { h = p.pin ? 'Pinwheel spinning: you stay steady' : 'Hyperventilation! Slow waves bounce you'; hc = '#FF9F1C'; }
     else if (p.goo && G.blob && !G.blob.dead && Math.hypot(p.x - G.blob.x, p.y - 28 - G.blob.y) < 140) { h = 'Throw the goo at the blob!'; hc = '#B57BFF'; }
     else if (G.blob && !G.blob.dead && !p.goo) { h = 'Grab goo and hit the blob!'; hc = '#B57BFF'; }
@@ -836,7 +871,7 @@ function playerView(p) {
     else h = 'Dodge the spikes';
   }
   const v = { t: 's', m: G.mode, n: p.name, c: p.colorIdx, l: p.lives, cap: p.cap ? 1 : 0, cp: p.capProg, cf: CFG.CAP_FIXES,
-    g: p.goo ? 1 : 0, pin: p.pin ? 1 : 0, gh: p.ghost ? 1 : 0, a, h, hc };
+    g: p.goo ? 1 : 0, pin: p.pin ? 1 : 0, sg: p.shades ? 1 : 0, gh: p.ghost ? 1 : 0, a, h, hc };
   if (G.mode === 'lobby') v.taken = takenColors(p);
   if (G.mode === 'end' && G.result) { v.res = G.result.win ? 'win' : 'lose'; v.msg = G.result.msg; }
   return v;
@@ -965,6 +1000,8 @@ function drawHUD() {
   if (G.mode === 'countdown') chip = ['GET READY', '#3E63DD', '#fff'];
   else if (G.mode === 'end') chip = G.result.win ? ['SAVED', '#30A46C', '#fff'] : ['LOST', '#E5484D', '#fff'];
   else if (seizureOn()) chip = ['SEIZURE!', '#E5484D', '#fff'];
+  else if (photicActive()) chip = ['PHOTIC ' + photicFreq() + ' Hz', '#FFE066', '#14161F'];
+  else if (now < G.photicWarnUntil) chip = ['PHOTIC INCOMING', '#FFE066', '#14161F'];
   else if (hvOnScreen()) chip = ['HYPERVENTILATION', '#FF9F1C', '#14161F'];
   else if (now < G.hvWarnUntil) chip = ['HV INCOMING', '#FF9F1C', '#14161F'];
   const left = G.mode === 'countdown' ? CFG.ROUND : Math.max(0, CFG.ROUND - gt());
@@ -1003,6 +1040,20 @@ function drawTraces() {
       if (n === n0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
     ctx.stroke();
+  }
+  // photic stimulus marks along the bottom edge
+  ctx.strokeStyle = '#B8860B'; ctx.lineWidth = 2;
+  for (const h of G.photic) {
+    const st = CFG.PHOTIC_STEPS, seg = CFG.PHOTIC_LEN / st.length;
+    for (let i = 0; i < st.length; i++) {
+      for (let k = 0; k < st[i] * seg; k++) {
+        const T = h.s + i * seg + k / st[i];
+        if (T > now) break;
+        const x = PAPER.r - (now - T) * CFG.SPEED;
+        if (x < PAPER.x) continue;
+        ctx.beginPath(); ctx.moveTo(x, PAPER.b - 2); ctx.lineTo(x, PAPER.b - 9); ctx.stroke();
+      }
+    }
   }
   ctx.restore();
 }
@@ -1101,8 +1152,13 @@ function drawPanel() {
     ctx.fillStyle = '#fff'; ctx.strokeStyle = GOO.INK; ctx.lineWidth = 4;
     ctx.beginPath(); ctx.arc(k.x, k.y - 22 + bobY, 22, 0, TAU); ctx.fill(); ctx.stroke();
     if (k.kind === 'pin') drawPinwheelIcon(ctx, k.x, k.y - 22 + bobY, 17, now * 2);
+    else if (k.kind === 'glasses') drawGlassesIcon(ctx, k.x, k.y - 22 + bobY, 1.15);
     else { heartPath(ctx, k.x, k.y - 21 + bobY, 1.3); ctx.fillStyle = '#FF4D6D'; ctx.fill(); ctx.lineWidth = 2.5; ctx.stroke(); }
     ctx.restore();
+  }
+  if (photicActive()) {
+    ctx.fillStyle = `rgba(255,236,140,${0.07 + 0.05 * Math.sin(now * Math.PI)})`;
+    ctx.fillRect(PAPER.x, PAPER.y, PAPER.w, PAPER.h);
   }
   drawBlob();
   // characters, back to front
@@ -1123,8 +1179,18 @@ function drawPanel() {
       ctx.beginPath(); ctx.arc(bx, by, br - 9, Math.PI * 1.1, Math.PI * 1.4); ctx.stroke();
       ctx.restore();
     }
-    drawCritter(ctx, p.x, p.y, 64, { color: GOO.COLORS[p.colorIdx], goo: p.goo, pin: p.pin, cap: p.cap, ghost: p.ghost,
+    drawCritter(ctx, p.x, p.y, 64, { color: GOO.COLORS[p.colorIdx], goo: p.goo, pin: p.pin, cap: p.cap, ghost: p.ghost, shades: p.shades,
       t: p.anim, moving: p.moving, facing: p.facing, spin: p.spin, alpha, hurt: now < p.hurtUntil });
+    if (p.dazzled) {
+      for (let i = 0; i < 3; i++) {
+        const a = now * 4 + i * TAU / 3, sx = p.x + Math.cos(a) * 26, sy = p.y - 72 + Math.sin(a) * 7;
+        ctx.save(); ctx.translate(sx, sy); ctx.rotate(now * 3);
+        ctx.fillStyle = '#FFE066'; ctx.strokeStyle = GOO.INK; ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let k = 0; k < 10; k++) { const r = k % 2 ? 3.5 : 8, aa = k * Math.PI / 5; ctx.lineTo(Math.cos(aa) * r, Math.sin(aa) * r); }
+        ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore();
+      }
+    }
     const tagY = p.y - ((p.pin || p.ghost) ? 98 : 76);
     txt(p.name, p.x, tagY, 16, '#fff', { align: 'center', weight: 600, stroke: 4 });
   }
@@ -1216,7 +1282,7 @@ function drawLobby() {
   const rules = [
     ['Goo', 'Stand in the goo puddle, grab goo, press again near a noisy channel.', '#4FD1FF'],
     ['Spikes', 'Spikes roll in from the right: dodge them. Ghosts can shrink spikes.', '#E5484D'],
-    ['Hyperventilation', 'Edges pulse, slow waves bounce you. Pinwheels keep you steady.', '#FF9F1C'],
+    ['HV & photic', 'HV slow waves bounce you: pinwheels help. Photic dazzles you: wear sunglasses.', '#FF9F1C'],
     ['Seizure', 'A blob appears. Hit it with goo to stop the seizure, and keep quality above zero.', '#8E4EC6']
   ];
   const ry = 880, rh = 150, bw = 280, rw = (W - 240 - bw - 20 * 4) / 4;
@@ -1258,6 +1324,13 @@ function drawOverlays() {
     ctx.globalAlpha = a * 0.5; ctx.lineWidth = 50; ctx.strokeRect(25, 25, W - 50, H - 50);
     ctx.restore();
   }
+  if (G.mode === 'play' && now < G.photicWarnUntil) {
+    const a = 0.35 + 0.65 * Math.abs(Math.sin(now * Math.PI / 0.7));
+    ctx.save(); ctx.globalAlpha = a;
+    ctx.strokeStyle = '#FFE066'; ctx.lineWidth = 18; ctx.strokeRect(9, 9, W - 18, H - 18);
+    ctx.globalAlpha = a * 0.5; ctx.lineWidth = 50; ctx.strokeRect(25, 25, W - 50, H - 50);
+    ctx.restore();
+  }
   if (seizureOn()) {
     ctx.save(); ctx.globalAlpha = 0.12 + 0.08 * Math.sin(now * 6);
     ctx.strokeStyle = '#E5484D'; ctx.lineWidth = 30; ctx.strokeRect(15, 15, W - 30, H - 30);
@@ -1289,7 +1362,7 @@ function drawOverlays() {
     const s = G.stats;
     const pl = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
     ctx.font = font(22, 500);
-    txt(`${pl(s.fixed, 'electrode')} glued  ·  ${pl(s.blobHits || 0, 'blob hit')}  ·  ${pl(s.hits, 'spike hit')}  ·  ${pl(s.haunted || 0, 'spike')} shrunk by ghosts  ·  ${pl(s.bounces, 'HV bounce')}`, W / 2, by + 380, 21, '#C9D1E6', { align: 'center', weight: 500 });
+    txt(`${pl(s.fixed, 'electrode')} glued  ·  ${pl(s.blobHits || 0, 'blob hit')}  ·  ${pl(s.hits, 'spike hit')}  ·  ${pl(s.haunted || 0, 'spike')} shrunk by ghosts  ·  ${pl(s.bounces, 'HV bounce')}  ·  ${s.dazzled || 0} dazzled`, W / 2, by + 380, 21, '#C9D1E6', { align: 'center', weight: 500 });
     txt(win ? `${alive.length} of ${players.size} made it without becoming ghosts` : `Quality at the end: ${Math.ceil(G.quality)}%`, W / 2, by + 420, 24, '#C9D1E6', { align: 'center', weight: 500 });
     txt('Press Space or click for a new round', W / 2, by + 500, 26, '#fff', { align: 'center', weight: 600 });
   }
