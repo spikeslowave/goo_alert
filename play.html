@@ -64,11 +64,16 @@ html, body { margin: 0; height: 100%; background: #0B1020; color: #fff; font-fam
 #act.goo { background: #29C4E6; }
 #act.off { background: transparent; border-style: dashed; border-color: #3A4363; color: #8D97B5; -webkit-text-stroke: 0; box-shadow: none; }
 #game.ghost { background: #12162A; }
-#flash { position: fixed; inset: 0; background: #FF4D6D; opacity: 0; pointer-events: none; transition: opacity .4s; }
+#snow { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 0; }
+#snow i { position: absolute; top: -10px; width: 6px; height: 6px; border-radius: 50%; background: rgba(255,255,255,.55); animation: fall linear infinite; }
+@keyframes fall { to { transform: translate(20px, 110vh); } }
+@media (prefers-reduced-motion: reduce) { #snow { display: none; } }
+.screen { z-index: 1; }
+#flash { position: fixed; inset: 0; z-index: 4; background: #FF4D6D; opacity: 0; pointer-events: none; transition: opacity .4s; }
 #flash.on { opacity: .5; transition: none; }
 
 /* status overlay */
-#status { position: fixed; inset: 0; background: rgba(11,16,32,.92); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: 24px; text-align: center; }
+#status { position: fixed; inset: 0; z-index: 5; background: rgba(11,16,32,.92); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: 24px; text-align: center; }
 #statusText { font-size: 24px; font-weight: 600; max-width: 420px; }
 #retry { max-width: 260px; background: #3E63DD; }
 @media (orientation: landscape) and (max-height: 500px) {
@@ -108,11 +113,12 @@ html, body { margin: 0; height: 100%; background: #0B1020; color: #fff; font-fam
     <div id="btnZone"><button id="act">ACTION</button></div>
   </div>
 </div>
+<div id="snow" aria-hidden="true"></div>
 <div id="flash"></div>
 <div id="status" class="hidden"><div id="statusText"></div><div id="diag" class="small"></div><button id="retry" class="big hidden">Try again</button></div>
 
 <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
-<script src="common.js?v=6"></script>
+<script src="common.js?v=7"></script>
 <script>
 'use strict';
 const $ = (id) => document.getElementById(id);
@@ -132,6 +138,16 @@ let state = null, wakeLock = null, fatal = false;
 $('roomIn').value = room;
 $('nameIn').value = myName;
 
+// ---------- gentle snow ----------
+if (GOO.XMAS) {
+  const sn = $('snow');
+  for (let i = 0; i < 24; i++) {
+    const f = document.createElement('i');
+    const sz = 3 + Math.random() * 4;
+    f.style.cssText = `left:${Math.random() * 100}%;width:${sz}px;height:${sz}px;animation-duration:${9 + Math.random() * 10}s;animation-delay:${-Math.random() * 18}s;opacity:${0.3 + Math.random() * 0.5}`;
+    sn.appendChild(f);
+  }
+}
 // ---------- character previews ----------
 function drawOn(canvas, color, opts) {
   const g = canvas.getContext('2d');
@@ -142,8 +158,8 @@ function drawOn(canvas, color, opts) {
 }
 function previewLoop() {
   const t = performance.now() / 1000;
-  if (!$('join').classList.contains('hidden')) drawOn($('joinCritter'), GOO.COLORS[colorPref == null ? 1 : colorPref], { t });
-  if (state) drawOn($('mini'), GOO.COLORS[state.c], { t, goo: !!state.g, pin: !!state.pin, cap: !!state.cap, shades: !!state.sg, ghost: !!state.gh, spin: t * 3 });
+  if (!$('join').classList.contains('hidden')) drawOn($('joinCritter'), GOO.COLORS[colorPref == null ? 1 : colorPref], { t, xmas: GOO.XMAS });
+  if (state) drawOn($('mini'), GOO.COLORS[state.c], { t, goo: !!state.g, pin: !!state.pin, cap: !!state.cap, shades: !!state.sg, ghost: !!state.gh, spin: t * 3, xmas: GOO.XMAS });
   requestAnimationFrame(previewLoop);
 }
 requestAnimationFrame(previewLoop);

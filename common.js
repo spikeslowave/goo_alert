@@ -16,6 +16,7 @@ const GOO = {
   COLOR_NAMES: ['Red', 'Blue', 'Green', 'Pink', 'Orange', 'Yellow',
                 'Purple', 'Cyan', 'Lime', 'Brown', 'White', 'Grey'],
   INK: '#14161F',
+  XMAS: true, // Christmas theme: hats, snow, lights, carols
   GOO_BLUE: '#4FD1FF'
 };
 
@@ -128,6 +129,7 @@ function drawCritter(ctx, x, y, size, o) {
     ctx.fillStyle = '#2B2F3A';
     CRITTER.capDots.forEach(([cx, cy]) => { ctx.beginPath(); ctx.arc(cx, cy, 3.6, 0, Math.PI * 2); ctx.fill(); });
   }
+  if (o.xmas && !o.cap) drawSantaHat(ctx);
   if (o.goo && !o.ghost) {
     ctx.fillStyle = GOO.GOO_BLUE;
     ctx.lineWidth = 4;
@@ -160,6 +162,37 @@ function drawCritter(ctx, x, y, size, o) {
   ctx.restore();
 }
 
+// Santa hat in the character's 120 x 132 box
+const HAT = {
+  cone: new Path2D('M24 48 C26 22 50 8 74 10 C92 11 104 22 110 40 C102 32 92 28 84 30 C88 36 92 42 96 48 Z'),
+  band: new Path2D('M20 50 C40 40 80 40 100 50 C102 56 98 60 96 60 C78 52 42 52 24 60 C20 60 18 56 20 50 Z')
+};
+function drawSantaHat(ctx) {
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = GOO.INK;
+  ctx.lineWidth = 5;
+  ctx.fillStyle = '#D62839';
+  ctx.fill(HAT.cone); ctx.stroke(HAT.cone);
+  ctx.fillStyle = 'rgba(255,255,255,.25)';
+  ctx.beginPath(); ctx.ellipse(52, 24, 10, 5, -0.5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill(HAT.band); ctx.stroke(HAT.band);
+  ctx.beginPath(); ctx.arc(110, 42, 9, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.restore();
+}
+function drawHolly(ctx, x, y, s) {
+  ctx.save();
+  ctx.translate(x, y); ctx.scale(s, s);
+  ctx.strokeStyle = GOO.INK; ctx.lineWidth = 2.5; ctx.lineJoin = 'round';
+  const leaf = new Path2D('M0 0 C6 -6 10 -4 14 -10 C16 -4 22 -4 24 -2 C20 2 22 6 18 10 C14 6 8 8 0 0 Z');
+  ctx.fillStyle = '#2E8B57';
+  ctx.save(); ctx.rotate(-0.5); ctx.fill(leaf); ctx.stroke(leaf); ctx.restore();
+  ctx.save(); ctx.scale(-1, 1); ctx.rotate(-0.5); ctx.fill(leaf); ctx.stroke(leaf); ctx.restore();
+  ctx.fillStyle = '#E5484D';
+  [[-4, -4], [4, -4], [0, 2]].forEach(([bx, by]) => { ctx.beginPath(); ctx.arc(bx, by, 4.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); });
+  ctx.restore();
+}
 function heartPath(ctx, x, y, s) {
   ctx.beginPath();
   ctx.moveTo(x, y + 9 * s);

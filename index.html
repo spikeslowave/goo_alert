@@ -15,7 +15,7 @@ canvas { display: block; position: absolute; left: 0; top: 0; }
 <canvas id="c"></canvas>
 <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
-<script src="common.js?v=6"></script>
+<script src="common.js?v=7"></script>
 <script>
 'use strict';
 // ======================================================================
@@ -279,6 +279,53 @@ function noise(dur, o = {}) {
   src.buffer = buf; f.type = 'lowpass'; f.frequency.value = o.freq || 900; g.gain.value = o.vol || 0.15;
   src.connect(f).connect(g).connect(AC.destination);
   src.start(t0);
+}
+// ---------- Christmas music: public-domain carols as soft bells ----------
+const TUNES = {
+  // We Wish You a Merry Christmas (traditional), [midi note, beats]
+  wish: [[67,1],[72,1],[72,.5],[74,.5],[72,.5],[71,.5],[69,1],[69,1],[69,1],[74,1],[74,.5],[76,.5],[74,.5],[72,.5],[71,1],[67,1],[67,1],
+         [76,1],[76,.5],[77,.5],[76,.5],[74,.5],[72,1],[69,1],[67,.5],[67,.5],[69,1],[74,1],[71,1],[72,3],[0,1]],
+  // Jingle Bells chorus (J. Pierpont, 1857)
+  jingle: [[64,1],[64,1],[64,2],[64,1],[64,1],[64,2],[64,1],[67,1],[60,1.5],[62,.5],[64,4],
+           [65,1],[65,1],[65,1.5],[65,.5],[65,1],[64,1],[64,1],[64,.5],[64,.5],[64,1],[62,1],[62,1],[64,1],[62,2],[67,2],
+           [64,1],[64,1],[64,2],[64,1],[64,1],[64,2],[64,1],[67,1],[60,1.5],[62,.5],[64,4],
+           [65,1],[65,1],[65,1.5],[65,.5],[65,1],[64,1],[64,1],[64,.5],[64,.5],[67,1],[67,1],[65,1],[62,1],[60,4]]
+};
+const MUSIC = { on: GOO.XMAS, tune: null, idx: 0, t: 0, beatT: 0 };
+const midiHz = (m) => 440 * Math.pow(2, (m - 69) / 12);
+function bell(f, t0, dur, vol) {
+  const g = AC.createGain();
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(vol, t0 + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + Math.min(dur, 0.7) + 0.3);
+  g.connect(AC.destination);
+  [[1, 1], [2, 0.35], [3.01, 0.12]].forEach(([k, a]) => {
+    const o = AC.createOscillator(), og = AC.createGain();
+    o.type = 'sine'; o.frequency.value = f * k; og.gain.value = a;
+    o.connect(og).connect(g); o.start(t0); o.stop(t0 + Math.min(dur, 0.7) + 0.35);
+  });
+}
+function sleighBell(t0, vol) {
+  const len = 0.07, buf = AC.createBuffer(1, Math.floor(AC.sampleRate * len), AC.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 3);
+  const src = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain();
+  src.buffer = buf; f.type = 'highpass'; f.frequency.value = 6000; g.gain.value = vol;
+  src.connect(f).connect(g).connect(AC.destination); src.start(t0);
+}
+function musicTick() {
+  if (!AC || AC.state !== 'running' || muted || !MUSIC.on) { MUSIC.t = 0; return; }
+  const notes = (G.mode === 'play' || G.mode === 'countdown') ? TUNES.jingle : TUNES.wish;
+  if (MUSIC.tune !== notes || !MUSIC.t) { MUSIC.tune = notes; MUSIC.idx = 0; MUSIC.t = MUSIC.beatT = AC.currentTime + 0.15; }
+  const bpm = seizureOn() ? 190 : G.mode === 'play' ? 160 : 132, spb = 60 / bpm;
+  while (MUSIC.t < AC.currentTime + 0.3) {
+    const [m, b] = notes[MUSIC.idx];
+    if (m) bell(midiHz(m), MUSIC.t, b * spb, 0.035);
+    MUSIC.t += b * spb;
+    MUSIC.idx = (MUSIC.idx + 1) % notes.length;
+  }
+  if (notes === TUNES.jingle) {
+    while (MUSIC.beatT < AC.currentTime + 0.3) { sleighBell(MUSIC.beatT, 0.05); MUSIC.beatT += spb / 2; }
+  } else MUSIC.beatT = MUSIC.t;
 }
 const SFX = {
   join: () => { tone(523, 0.08, { type: 'triangle', vol: 0.1 }); tone(784, 0.12, { type: 'triangle', vol: 0.1, at: 0.08 }); },
@@ -903,6 +950,7 @@ addEventListener('keydown', (e) => {
   keys[e.code] = true;
   if (e.code === 'Space') { e.preventDefault(); if (G.mode === 'lobby') startCountdown(); else if (G.mode === 'end') backToLobby(); }
   if (e.code === 'KeyM') muted = !muted;
+  if (e.code === 'KeyN') MUSIC.on = !MUSIC.on;
   if (e.code === 'KeyK') {
     if (players.has('kb')) players.delete('kb');
     else if (players.size < GOO.MAX_PLAYERS) { const p = newPlayer('kb', 'Keyboard', firstFreeColor(null)); p.kb = true; players.set('kb', p); placeInStrip(p, players.size - 1, players.size); SFX.join(); }
@@ -941,6 +989,40 @@ cv.addEventListener('click', (e) => {
   else if (G.mode === 'end') backToLobby();
 });
 
+const snow = Array.from({ length: 90 }, () => ({ x: Math.random() * W, y: Math.random() * H, r: 1.5 + Math.random() * 2.5, vy: 18 + Math.random() * 26, ph: Math.random() * TAU, sw: 10 + Math.random() * 20 }));
+function drawSnow(clip) {
+  if (!GOO.XMAS) return;
+  ctx.save();
+  if (clip) { ctx.beginPath(); ctx.rect(clip.x, clip.y, clip.w, clip.h); ctx.clip(); }
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  for (const f of snow) {
+    const y = (f.y + now * f.vy) % (H + 20) - 10, x = f.x + Math.sin(now * 0.6 + f.ph) * f.sw;
+    ctx.globalAlpha = 0.35 + 0.4 * (f.r / 4);
+    ctx.beginPath(); ctx.arc(x, y, f.r, 0, TAU); ctx.fill();
+  }
+  ctx.restore();
+}
+// fairy lights along the top of the recording panel
+function drawLights() {
+  if (!GOO.XMAS) return;
+  const y0 = PANEL.y - 2, span = 156, cols = ['#FF5A5F', '#4ADE80', '#FFD23F', '#4FD1FF'];
+  ctx.save();
+  ctx.strokeStyle = '#2B3350'; ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  for (let x = PANEL.x + 20; x < PANEL.x + PANEL.w - 20; x += span) { ctx.moveTo(x, y0); ctx.quadraticCurveTo(x + span / 2, y0 + 22, x + span, y0); }
+  ctx.stroke();
+  let i = 0;
+  for (let x = PANEL.x + 20; x < PANEL.x + PANEL.w - 20; x += span / 4, i++) {
+    const t = ((x - PANEL.x - 20) % span) / span, yy = y0 + 22 * 4 * t * (1 - t) * 0.5 + 4;
+    const glow = 0.55 + 0.45 * Math.sin(now * 1.2 + i * 1.7);
+    ctx.globalAlpha = 0.25 * glow; ctx.fillStyle = cols[i % 4];
+    ctx.beginPath(); ctx.arc(x, yy + 6, 11, 0, TAU); ctx.fill();
+    ctx.globalAlpha = 0.6 + 0.4 * glow;
+    ctx.beginPath(); ctx.ellipse(x, yy + 6, 4.5, 6.5, 0, 0, TAU); ctx.fill();
+    ctx.globalAlpha = 1; ctx.fillStyle = '#3A4363'; ctx.fillRect(x - 3, yy - 2, 6, 4);
+  }
+  ctx.restore();
+}
 const stars = Array.from({ length: 110 }, () => ({ x: Math.random() * W, y: Math.random() * H, r: Math.random() < 0.2 ? 1.6 : 1, o: 0.2 + Math.random() * 0.6, tw: Math.random() * TAU }));
 const stripTile = (() => {
   const c = document.createElement('canvas'); c.width = 240; c.height = PANEL.h;
@@ -982,6 +1064,7 @@ function drawBackground() {
 
 function drawHUD() {
   txt('GOO CREW', 24, 74, 46, GOO.GOO_BLUE, { stroke: 6 });
+  if (GOO.XMAS) drawHolly(ctx, 300, 38, 1.2);
   // quality bar
   const q = G.quality, qx = 580, qw = 760;
   const qc = q > 50 ? '#4ADE80' : q > 25 ? '#FFB020' : '#FF4D6D';
@@ -1092,6 +1175,7 @@ function drawBlob() {
   // jagged mouth (a little spike-wave)
   ctx.lineWidth = 3.5;
   ctx.beginPath(); ctx.moveTo(-16, 16); ctx.lineTo(-9, 12); ctx.lineTo(-4, 4); ctx.lineTo(1, 18); ctx.lineTo(7, 12); ctx.lineTo(16, 16); ctx.stroke();
+  if (GOO.XMAS) { ctx.save(); ctx.translate(-R * 0.55, -R * 1.45); ctx.scale(R / 70, R / 70); drawSantaHat(ctx); ctx.restore(); }
   // orbiting sparks
   for (let i = 0; i < 3; i++) {
     const a = b.wob * 2.5 + i * TAU / 3, sx = Math.cos(a) * (R + 16), sy = Math.sin(a) * (R + 10);
@@ -1141,6 +1225,7 @@ function drawPanel() {
   drawTraces();
   ctx.fillStyle = '#070A14'; ctx.fillRect(PAPER.x - 6, PANEL.y, 6, PANEL.h);
   for (const c of CH) txt(c.label, PANEL.x + 90, c.cy + 5, 14, c.red ? '#FF7A88' : '#C9D1E6', { align: 'right', fam: 'JetBrains Mono', weight: 600 });
+  drawSnow({ x: PANEL.x, y: PANEL.y, w: PAPER.x - PANEL.x - 6, h: PANEL.h });
   drawTube();
   // pickups
   for (const k of G.pickups) {
@@ -1179,7 +1264,7 @@ function drawPanel() {
       ctx.beginPath(); ctx.arc(bx, by, br - 9, Math.PI * 1.1, Math.PI * 1.4); ctx.stroke();
       ctx.restore();
     }
-    drawCritter(ctx, p.x, p.y, 64, { color: GOO.COLORS[p.colorIdx], goo: p.goo, pin: p.pin, cap: p.cap, ghost: p.ghost, shades: p.shades,
+    drawCritter(ctx, p.x, p.y, 64, { color: GOO.COLORS[p.colorIdx], goo: p.goo, pin: p.pin, cap: p.cap, ghost: p.ghost, shades: p.shades, xmas: GOO.XMAS,
       t: p.anim, moving: p.moving, facing: p.facing, spin: p.spin, alpha, hurt: now < p.hurtUntil });
     if (p.dazzled) {
       for (let i = 0; i < 3; i++) {
@@ -1236,7 +1321,9 @@ function drawChips() {
 let START_BTN = null;
 function drawLobby() {
   drawBackground();
+  drawSnow();
   txt('GOO CREW', W / 2, 150, 104, GOO.GOO_BLUE, { align: 'center', stroke: 12 });
+  if (GOO.XMAS) { drawHolly(ctx, W / 2 - 330, 70, 2.2); drawHolly(ctx, W / 2 + 330, 70, 2.2); }
   txt('Keep the EEG recording alive until the seizure is over', W / 2, 200, 28, '#C9D1E6', { align: 'center', weight: 500 });
   // QR card
   const cx = 120, cy = 240, cwid = 560, ch = 600;
@@ -1269,7 +1356,7 @@ function drawLobby() {
     if (p) {
       box(x, y, sw, sh, 22, '#1B2238');
       ctx.globalAlpha = p.connected || p.kb ? 1 : 0.4;
-      drawCritter(ctx, x + sw / 2, y + 116, 92, { color: GOO.COLORS[p.colorIdx], t: now + i, moving: p.moving, facing: 1 });
+      drawCritter(ctx, x + sw / 2, y + 116, 92, { color: GOO.COLORS[p.colorIdx], t: now + i, moving: p.moving, facing: 1, xmas: GOO.XMAS });
       txt(p.name, x + sw / 2, y + 150, 22, '#fff', { align: 'center', weight: 600 });
       ctx.globalAlpha = 1;
     } else {
@@ -1300,8 +1387,8 @@ function drawLobby() {
   box(bx, ry, bw, rh, 22, ready ? '#30A46C' : '#3A4363');
   txt('START', bx + bw / 2, ry + 78, 44, '#fff', { align: 'center', stroke: 5 });
   txt(ready ? 'or press Space' : 'waiting for players', bx + bw / 2, ry + 112, 18, '#fff', { align: 'center', weight: 500 });
-  if (connLog.length) txt('connections: ' + connLog.join('  |  '), W / 2, 1040, 14, '#5B6680', { align: 'center', weight: 500 });
-  txt('Double-click: fullscreen  ·  M: mute  ·  K: add a keyboard test player (WASD + Enter)', W / 2, 1062, 15, '#5B6680', { align: 'center', weight: 500 });
+  if (connLog.length && netStatus !== 'ok') txt('connections: ' + connLog.join('  |  '), W / 2, 1040, 14, '#5B6680', { align: 'center', weight: 500 });
+  txt('Click once to enable sound  ·  Double-click: fullscreen  ·  M: mute all  ·  N: music on/off  ·  K: keyboard test player (WASD + Enter)', W / 2, 1062, 15, '#5B6680', { align: 'center', weight: 500 });
 }
 function wrapText(s, x, y, maxW, lh, size, color) {
   ctx.font = font(size, 500);
@@ -1358,7 +1445,7 @@ function drawOverlays() {
     txt(win ? 'Everybody wins' : G.result.msg, W / 2, by + 180, 32, '#fff', { align: 'center', weight: 600 });
     const alive = alivePlayers();
     let x0 = W / 2 - (players.size - 1) * 36;
-    [...players.values()].forEach((p, i) => drawCritter(ctx, x0 + i * 72, by + 300, 64, { color: GOO.COLORS[p.colorIdx], ghost: p.ghost, cap: p.cap, t: now + i, moving: win && !p.ghost, facing: 1 }));
+    [...players.values()].forEach((p, i) => drawCritter(ctx, x0 + i * 72, by + 300, 64, { color: GOO.COLORS[p.colorIdx], ghost: p.ghost, cap: p.cap, t: now + i, moving: win && !p.ghost, facing: 1, xmas: GOO.XMAS }));
     const s = G.stats;
     const pl = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
     ctx.font = font(22, 500);
@@ -1374,8 +1461,10 @@ function render() {
   ctx.setTransform(view.s * view.dpr, 0, 0, view.s * view.dpr, view.ox * view.dpr, view.oy * view.dpr);
   if (G.mode === 'lobby') { drawLobby(); return; }
   drawBackground();
+  drawSnow();
   drawHUD();
   drawPanel();
+  drawLights();
   drawChips();
   drawOverlays();
 }
@@ -1388,6 +1477,7 @@ function frame() {
   kbInput();
   updateGame(dt);
   netTick();
+  musicTick();
   render();
   requestAnimationFrame(frame);
 }
