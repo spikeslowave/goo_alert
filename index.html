@@ -280,53 +280,6 @@ function noise(dur, o = {}) {
   src.connect(f).connect(g).connect(AC.destination);
   src.start(t0);
 }
-// ---------- Christmas music: public-domain carols as soft bells ----------
-const TUNES = {
-  // We Wish You a Merry Christmas (traditional), [midi note, beats]
-  wish: [[67,1],[72,1],[72,.5],[74,.5],[72,.5],[71,.5],[69,1],[69,1],[69,1],[74,1],[74,.5],[76,.5],[74,.5],[72,.5],[71,1],[67,1],[67,1],
-         [76,1],[76,.5],[77,.5],[76,.5],[74,.5],[72,1],[69,1],[67,.5],[67,.5],[69,1],[74,1],[71,1],[72,3],[0,1]],
-  // Jingle Bells chorus (J. Pierpont, 1857)
-  jingle: [[64,1],[64,1],[64,2],[64,1],[64,1],[64,2],[64,1],[67,1],[60,1.5],[62,.5],[64,4],
-           [65,1],[65,1],[65,1.5],[65,.5],[65,1],[64,1],[64,1],[64,.5],[64,.5],[64,1],[62,1],[62,1],[64,1],[62,2],[67,2],
-           [64,1],[64,1],[64,2],[64,1],[64,1],[64,2],[64,1],[67,1],[60,1.5],[62,.5],[64,4],
-           [65,1],[65,1],[65,1.5],[65,.5],[65,1],[64,1],[64,1],[64,.5],[64,.5],[67,1],[67,1],[65,1],[62,1],[60,4]]
-};
-const MUSIC = { on: GOO.XMAS, tune: null, idx: 0, t: 0, beatT: 0 };
-const midiHz = (m) => 440 * Math.pow(2, (m - 69) / 12);
-function bell(f, t0, dur, vol) {
-  const g = AC.createGain();
-  g.gain.setValueAtTime(0.0001, t0);
-  g.gain.exponentialRampToValueAtTime(vol, t0 + 0.01);
-  g.gain.exponentialRampToValueAtTime(0.0001, t0 + Math.min(dur, 0.7) + 0.3);
-  g.connect(AC.destination);
-  [[1, 1], [2, 0.35], [3.01, 0.12]].forEach(([k, a]) => {
-    const o = AC.createOscillator(), og = AC.createGain();
-    o.type = 'sine'; o.frequency.value = f * k; og.gain.value = a;
-    o.connect(og).connect(g); o.start(t0); o.stop(t0 + Math.min(dur, 0.7) + 0.35);
-  });
-}
-function sleighBell(t0, vol) {
-  const len = 0.07, buf = AC.createBuffer(1, Math.floor(AC.sampleRate * len), AC.sampleRate), d = buf.getChannelData(0);
-  for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 3);
-  const src = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain();
-  src.buffer = buf; f.type = 'highpass'; f.frequency.value = 6000; g.gain.value = vol;
-  src.connect(f).connect(g).connect(AC.destination); src.start(t0);
-}
-function musicTick() {
-  if (!AC || AC.state !== 'running' || muted || !MUSIC.on) { MUSIC.t = 0; return; }
-  const notes = (G.mode === 'play' || G.mode === 'countdown') ? TUNES.jingle : TUNES.wish;
-  if (MUSIC.tune !== notes || !MUSIC.t) { MUSIC.tune = notes; MUSIC.idx = 0; MUSIC.t = MUSIC.beatT = AC.currentTime + 0.15; }
-  const bpm = seizureOn() ? 190 : G.mode === 'play' ? 160 : 132, spb = 60 / bpm;
-  while (MUSIC.t < AC.currentTime + 0.3) {
-    const [m, b] = notes[MUSIC.idx];
-    if (m) bell(midiHz(m), MUSIC.t, b * spb, 0.035);
-    MUSIC.t += b * spb;
-    MUSIC.idx = (MUSIC.idx + 1) % notes.length;
-  }
-  if (notes === TUNES.jingle) {
-    while (MUSIC.beatT < AC.currentTime + 0.3) { sleighBell(MUSIC.beatT, 0.05); MUSIC.beatT += spb / 2; }
-  } else MUSIC.beatT = MUSIC.t;
-}
 const SFX = {
   join: () => { tone(523, 0.08, { type: 'triangle', vol: 0.1 }); tone(784, 0.12, { type: 'triangle', vol: 0.1, at: 0.08 }); },
   grab: () => tone(300, 0.15, { type: 'sine', slide: 700, vol: 0.12 }),
@@ -950,7 +903,6 @@ addEventListener('keydown', (e) => {
   keys[e.code] = true;
   if (e.code === 'Space') { e.preventDefault(); if (G.mode === 'lobby') startCountdown(); else if (G.mode === 'end') backToLobby(); }
   if (e.code === 'KeyM') muted = !muted;
-  if (e.code === 'KeyN') MUSIC.on = !MUSIC.on;
   if (e.code === 'KeyK') {
     if (players.has('kb')) players.delete('kb');
     else if (players.size < GOO.MAX_PLAYERS) { const p = newPlayer('kb', 'Keyboard', firstFreeColor(null)); p.kb = true; players.set('kb', p); placeInStrip(p, players.size - 1, players.size); SFX.join(); }
@@ -1388,7 +1340,7 @@ function drawLobby() {
   txt('START', bx + bw / 2, ry + 78, 44, '#fff', { align: 'center', stroke: 5 });
   txt(ready ? 'or press Space' : 'waiting for players', bx + bw / 2, ry + 112, 18, '#fff', { align: 'center', weight: 500 });
   if (connLog.length && netStatus !== 'ok') txt('connections: ' + connLog.join('  |  '), W / 2, 1040, 14, '#5B6680', { align: 'center', weight: 500 });
-  txt('Click once to enable sound  ·  Double-click: fullscreen  ·  M: mute all  ·  N: music on/off  ·  K: keyboard test player (WASD + Enter)', W / 2, 1062, 15, '#5B6680', { align: 'center', weight: 500 });
+  txt('Click once to enable sound  ·  Double-click: fullscreen  ·  M: mute  ·  K: keyboard test player (WASD + Enter)', W / 2, 1062, 15, '#5B6680', { align: 'center', weight: 500 });
 }
 function wrapText(s, x, y, maxW, lh, size, color) {
   ctx.font = font(size, 500);
@@ -1477,7 +1429,6 @@ function frame() {
   kbInput();
   updateGame(dt);
   netTick();
-  musicTick();
   render();
   requestAnimationFrame(frame);
 }
