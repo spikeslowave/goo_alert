@@ -23,9 +23,9 @@ Up to 12 players. A round lasts 3 minutes.
 
 ## Network
 
-Phones connect directly to the big-screen page (WebRTC via [PeerJS](https://peerjs.com) and its free public connection server), so there is no server to run. Put everyone on the same Wi-Fi. Strict guest networks sometimes block direct connections. If phones can't join, try a phone hotspot or mobile data.
+Phones and the big screen exchange small messages through a free public MQTT relay over secure WebSockets (HiveMQ, EMQX, shiftr.io or Mosquitto, tried in that order), so there is no server to run and no direct phone-to-laptop link is needed. The big screen uses the first relay it can reach and puts it in the QR link. Every device just needs normal internet access.
 
-The big-screen page needs internet access to load fonts, PeerJS and the QR library.
+Messages go through a public relay, so the game is not private. Don't send anything sensitive through it (the game only sends names, colours and joystick moves).
 
 ## Tuning
 
